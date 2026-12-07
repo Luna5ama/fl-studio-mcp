@@ -210,6 +210,67 @@ def test_playlist_moves_down_through_different_row_heights(monkeypatch, inventor
     )
 
 
+def test_playlist_header_match_tolerates_split_words_and_l_i_swaps():
+    label = organize._playlist_label
+    assert organize._header_matches("De Ita", label("Delta"))
+    assert organize._header_matches("Track II", label("Track 11"))
+    assert organize._header_matches("Drop Lead B..", label("Drop Lead Bus"))
+    assert not organize._header_matches("Track 12", label("Track 11"))
+
+
+def test_playlist_merges_two_ocr_readings_of_the_same_row(monkeypatch, inventory):
+    from fl_studio_mcp.utils import arrangement_windows
+
+    bounds = (0, 0, 800, 600)
+    window = SimpleNamespace(rect=lambda _: bounds, _check_point=lambda *_: None)
+    inventory["playlist"][1]["name"] = "Track 11"
+    records = [
+        {"text": "Drums", "rect": (80, 70, 140, 80)},
+        {"text": "Track II", "rect": (80, 100, 140, 110)},
+        {"text": "Track 11", "rect": (81, 101, 141, 111)},
+    ]
+    grid = SimpleNamespace(
+        ruler_y=40, canvas_left=250, canvas_boundary_source="playlist_horizontal_scroller",
+    )
+    monkeypatch.setattr(arrangement_windows, "_playlist", lambda _: 1)
+    monkeypatch.setattr(arrangement_windows, "_scan", lambda *_, **kwargs: records)
+    monkeypatch.setattr(arrangement_windows, "_calibrate", lambda *_, **kwargs: grid)
+    monkeypatch.setattr(arrangement_windows, "_native_canvas_boundary", lambda *_: grid)
+    action = {"source": 2, "destination": 1}
+    assert organize._locate_playlist(window, inventory, action)[2][0] == (110, 105)
+
+
+def test_playlist_waits_for_the_scroll_to_start_and_settle(monkeypatch):
+    frames = iter(["old", "old", "moving", "new", "new"])
+    monkeypatch.setattr(organize, "_playlist_headers_image", lambda _: next(frames))
+    monkeypatch.setattr(organize.time, "sleep", lambda _: None)
+    organize._wait_playlist_still(None, deadline=float("inf"), before="old", start_wait=60)
+    assert next(frames, "done") == "done"
+
+
+def test_playlist_still_view_returns_after_the_start_wait(monkeypatch):
+    clock = iter(range(100))
+    monkeypatch.setattr(organize.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(organize.time, "sleep", lambda _: None)
+    monkeypatch.setattr(organize, "_playlist_headers_image", lambda _: "same")
+    organize._wait_playlist_still(None, deadline=1000, before="same", start_wait=2, timeout=50)
+
+
+def test_white_text_keeps_only_near_white_pixels():
+    from PIL import Image
+
+    from fl_studio_mcp.utils.arrangement_windows import white_text
+
+    picture = Image.new("RGB", (3, 1))
+    picture.putpixel((0, 0), (240, 240, 240))  # header text
+    picture.putpixel((1, 0), (200, 180, 80))   # yellow track colour
+    picture.putpixel((2, 0), (40, 45, 50))     # dark background
+    result = white_text(picture)
+    assert [result.getpixel((x, 0)) for x in range(3)] == [
+        (0, 0, 0), (255, 255, 255), (255, 255, 255),
+    ]
+
+
 def test_playlist_keeps_cursor_at_track_until_wheel_is_acknowledged(monkeypatch, inventory):
     key = SimpleNamespace(shift="shift")
     monkeypatch.setitem(sys.modules, "pynput.keyboard", SimpleNamespace(Key=key))

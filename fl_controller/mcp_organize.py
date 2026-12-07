@@ -225,7 +225,7 @@ def _metadata(kind, params):
     setter(index, value, True) if kind == "channels" else setter(index, value)
 
 
-def _prepare(kind, source, destination):
+def _prepare(kind, source, destination, scroll_end=False):
     window = _WINDOWS[kind]
     ui.showWindow(window)
     ui.setFocused(window)
@@ -236,7 +236,14 @@ def _prepare(kind, source, destination):
         mixer.setActiveTrack(source)
     else:
         # Scroll through FL so the fallback does not depend on caller coordinates.
-        ui.scrollWindow(window, max(1, min(destination, source) - 1))
+        # scrollWindow only scrolls a track into view, and a second call in the
+        # same tick sees the old position. The caller scrolls past the end in
+        # one command so scrolling back up in the next leaves the interval's
+        # first row at the top.
+        if scroll_end:
+            ui.scrollWindow(window, playlist.trackCount())
+        else:
+            ui.scrollWindow(window, max(1, min(destination, source) - 1))
 
 
 def _ready(kind, source, destination):
@@ -322,7 +329,7 @@ def dispatch(action, params):
             raise ValueError("Organization interval is outside the movable inventory")
         if witness.get("session") != _SESSION or witness.get("project") != _project():
             raise RuntimeError("FL project changed before the action")
-        _prepare(kind, params["source"], params["destination"])
+        _prepare(kind, params["source"], params["destination"], params.get("scroll_end") is True)
         return {"status": "prepared"}
     before = _view(kind, params, indices)
     if before != params.get("before"):

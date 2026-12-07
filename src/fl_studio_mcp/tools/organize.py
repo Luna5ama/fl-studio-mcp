@@ -84,12 +84,17 @@ def _playlist_label(name):
     return " ".join(name.replace("|", " I ").casefold().split())
 
 
+def _ocr_fold(text):
+    # OCR splits words ("De Ita") and swaps l/I/i/1; compare without either.
+    return "".join(text.split()).translate(str.maketrans("i1|", "lll"))
+
+
 def _header_matches(text, label):
     text = _playlist_label(text).replace("…", "...")
     if text.endswith(".."):
         prefix = text.rstrip(".").rstrip()
-        return len(prefix) >= 5 and label.startswith(prefix)
-    return text == label
+        return len(prefix) >= 5 and _ocr_fold(label).startswith(_ocr_fold(prefix))
+    return _ocr_fold(text) == _ocr_fold(label)
 
 
 class _UnreadablePlaylistHeaders(RuntimeError):
@@ -111,9 +116,10 @@ def _locate_playlist(window, state, action):
     destination = action["destination"]
     direction = -1 if destination < index else 1
     labels = {row["index"]: _playlist_label(row["name"]) for row in rows}
-    first, last = sorted((index, destination))
-    nearby = [row for row in rows if first <= row["index"] <= last]
-    records = _scan(window, hwnd, tracks=nearby)
+    # Every visible track name can anchor the header column; with only the
+    # interval's rows, a short interval whose labels the first OCR pass
+    # garbled would skip the enhanced passes entirely.
+    records = _scan(window, hwnd, tracks=rows)
     grid = _calibrate(records, rows, bounds, require_tracks=False)
     grid = _native_canvas_boundary(window, hwnd, grid, records)
     if grid.canvas_boundary_source != "playlist_horizontal_scroller":
@@ -136,6 +142,14 @@ def _locate_playlist(window, state, action):
                 _header_matches(record["text"], label) for label in labels.values()
             ) == 1:
                 matches.append((left, top, right, bottom))
+        # Several OCR passes can read the same label ("Track 11", "Track II").
+        matches = [
+            match for n, match in enumerate(matches)
+            if not any(
+                abs((match[1] + match[3]) - (other[1] + other[3])) <= 12
+                for other in matches[:n]
+            )
+        ]
         if len(matches) != 1:
             raise _UnreadablePlaylistHeaders(
                 f"Cannot uniquely locate Playlist track {row} on screen"
@@ -262,6 +276,38 @@ def _verified_probe(conn, action, before, after, deadline, settle_time=1.5):
     raise RuntimeError(f"Organization timed out waiting for {action['kind']} readback")
 
 
+def _playlist_headers_image(window):
+    from PIL import ImageGrab
+
+    from fl_studio_mcp.utils.arrangement_windows import _playlist
+
+    window.require_foreground()
+    left, top, right, bottom = window.rect(_playlist(window))
+    bounds = (left, top, min(right, left + 400), bottom)
+    return ImageGrab.grab(bbox=bounds, all_screens=True).tobytes()
+
+
+def _wait_playlist_still(window, deadline, before, start_wait=0.6, interval=0.12, timeout=3.0):
+    """Wait for FL to start and finish its smooth scroll of the track headers.
+
+    The scroll starts a few frames after the command, so first wait for the
+    view to differ from ``before`` (it may not move at all), then for two
+    identical frames in a row.
+    """
+    started = time.monotonic()
+    stop = min(deadline, started + timeout)
+    previous = before
+    moved = False
+    while time.monotonic() < stop:
+        time.sleep(interval)
+        current = _playlist_headers_image(window)
+        moved = moved or current != before
+        if current == previous and (moved or time.monotonic() - started >= start_wait):
+            return
+        previous = current
+    raise RuntimeError("The Playlist kept scrolling after it was prepared")
+
+
 def _move_playlist(conn, state, action, window, deadline, durations, progress):
     source, destination = action["source"], action["destination"]
     direction = -1 if source > destination else 1
@@ -278,8 +324,11 @@ def _move_playlist(conn, state, action, window, deadline, durations, progress):
             params = {**segment, "before": before}
             _check_input_project(conn)
             window.activate()
+            before = _playlist_headers_image(window)
+            _command(conn, "prepare", {**params, "scroll_end": True})
+            time.sleep(0.1)
             _command(conn, "prepare", params)
-            time.sleep(0.12)
+            _wait_playlist_still(window, deadline, before)
             try:
                 hwnd, bounds, points = _locate_playlist(window, state, segment)
                 break

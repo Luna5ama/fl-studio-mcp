@@ -113,6 +113,18 @@ def _picture_records(picture, bounds, contrast=1, pre_scale=1):
     return records
 
 
+def white_text(picture, threshold=170):
+    """Black-on-white copy keeping only near-white pixels (FL's header text)."""
+    from PIL import ImageChops, ImageOps
+
+    channels = [
+        channel.point(lambda value: 255 if value > threshold else 0)
+        for channel in picture.convert("RGB").split()
+    ]
+    mask = ImageChops.darker(ImageChops.darker(channels[0], channels[1]), channels[2])
+    return ImageOps.invert(mask).convert("RGB")
+
+
 def _merge_header_readings(records, readings, track_names, left, right, ruler_y):
     """Merge exact same-position readings; conflicting identities make that row unusable."""
     normalized = [_normal(name) for name in track_names]
@@ -178,10 +190,24 @@ def _enhance_headers(picture, bounds, records, tracks):
         )
         return _picture_records(picture.crop(local), region, contrast, pre_scale)
 
+    def read_white(region):
+        region = tuple(round(part) for part in region)
+        local = (
+            region[0] - bounds[0],
+            region[1] - bounds[1],
+            region[2] - bounds[0],
+            region[3] - bounds[1],
+        )
+        return _picture_records(white_text(picture.crop(local)), region, pre_scale=3)
+
     # Small strips allow 4x OCR even on tall displays. Adjacent strips overlap
     # so a text line crossing a strip edge can still be read in full.
     for y in range(top, bounds[3], 300):
-        readings.extend(read((left, y, right, min(y + 320, bounds[3]))))
+        strip = (left, y, right, min(y + 320, bounds[3]))
+        readings.extend(read(strip))
+        # Track names are white on the track colour; light colours (yellow,
+        # orange, grey) lose letters unless the text is isolated first.
+        readings.extend(read_white(strip))
     pending = []
     for record in records + readings:
         rect = record["rect"]
