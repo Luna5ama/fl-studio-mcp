@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from fl_studio_mcp.utils.connection import get_connection
 from fl_studio_mcp.utils.plugin_catalog import list_plugins, resolve_plugin
+from fl_studio_mcp.utils.plugin_management_windows import prepare_plugin_browser
 from fl_studio_mcp.utils.runtime_operations import load_operations
 from fl_studio_mcp.utils.windows_plugin_menu import drag_effect_to_slot, select_plugin_menu_action
 from fl_studio_mcp.utils.windows_ui import FLWindows
@@ -181,7 +182,8 @@ def register_plugin_loading_tools(mcp: FastMCP) -> None:
             with conn.transaction():
                 # Resolve Windows foreground ownership before FL starts its
                 # asynchronous Browser navigation or opens any plugin menu.
-                with FLWindows():
+                with FLWindows() as windows:
+                    prepare_plugin_browser(windows, conn)
                     return _execute_load(conn, entry, kind, mixer_track, timeout)
         except (ValueError, OSError, RuntimeError) as exc:
             return {"success": False, "error": str(exc)}

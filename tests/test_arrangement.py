@@ -510,7 +510,7 @@ def deletion_boundary(monkeypatch, remaining, tiles=None, changed_geometry=False
             current = native.Grid((0, 0, 999, 500), 200, 100, 56, {1: (100, 150)}, 200)
         return 1, current, clips, []
 
-    def select(*args, witness_out=None):
+    def select(*args, witness_out=None, grid=None):
         witness_out.update(
             selected_timeline="B",
             window_rect=(0, 0, 1000, 500),
@@ -573,11 +573,11 @@ def test_clear_time_selection_needs_ruler_only_and_verifies_readback(monkeypatch
     responses = iter([{"success": True}, {"start_ticks": -1, "end_ticks": -1}])
     monkeypatch.setattr(native, "_command", lambda *args: next(responses))
     window = Window()
-    assert native.clear_time_selection(None, window)["status"] == "cleared"
+    assert native._clear_time_selection_windows(None, window)["status"] == "cleared"
     assert window.calls == [("click", (208, 56), {"count": 2})]
     responses = iter([{"success": True}, {"start_ticks": 0, "end_ticks": 384}])
     with pytest.raises(RuntimeError, match="not cleared"):
-        native.clear_time_selection(None, window)
+        native._clear_time_selection_windows(None, window)
 
 
 def test_native_confirmation_and_source_preflight_never_touch_fl(monkeypatch):
@@ -635,7 +635,7 @@ class Connection:
 def test_tools_are_registered_and_validate_coordinates_before_mailbox(monkeypatch):
     registry = Registry()
     tools.register_arrangement_tools(registry)
-    assert len(registry.tools) == 18
+    assert len(registry.tools) == 22
     connection = Connection()
     monkeypatch.setattr(tools, "get_connection", lambda: connection)
     assert not registry.tools["fl_place_pattern_clip"](2, 0)["success"]
@@ -952,13 +952,14 @@ def test_clip_selection_cannot_reuse_old_matching_timeline_range(
         return {"success": True}
 
     monkeypatch.setattr(native, "_command", command)
+    conn = SimpleNamespace(send_command=lambda *_, **__: {"success": False, "supported": False})
     if clear_works and new_selection:
-        result = native._select(window, None, {"rect": (204, 100, 240, 112)}, 0, 384)
+        result = native._select(window, conn, {"rect": (204, 100, 240, 112)}, 0, 384)
         assert result["start_ticks"] == 0 and result["end_ticks"] == 384
         assert window.readbacks == [(-1, -1), (0, 384)]
     else:
         with pytest.raises(RuntimeError, match="not cleared|nonempty selected clip"):
-            native._select(window, None, {"rect": (204, 100, 240, 112)}, 0, 384)
+            native._select(window, conn, {"rect": (204, 100, 240, 112)}, 0, 384)
         if clear_works:
             assert window.readbacks == [(-1, -1), (-1, -1)]
         else:
@@ -1201,7 +1202,7 @@ def test_controller_source_units_reach_native_clip_tick_verification(
     views = iter([(1, grid, [], []), (1, grid, [], []), (1, grid, [clip], [])])
     monkeypatch.setattr(native, "_view", lambda *args: next(views))
 
-    def selected(window, conn, clip, start, end):
+    def selected(window, conn, clip, start, end, *, grid):
         assert start == 0 and end == end_ticks
         return {"start_ticks": start, "end_ticks": end_ticks}
 
@@ -1240,12 +1241,14 @@ def test_real_pattern_confirmation_ok_ocr_requires_native_button_ownership(monke
 
 def test_six_eight_verifies_three_quarter_beats_without_claiming_independent_numerator(controller):
     module, host = controller
+    module.midi.REC_Tempo = 1073741829
+    module.mixer.getAutoSmoothEventValue = lambda event: round(host.bpm * 1000)
     result = module.dispatch("arrangement.setTimeSignature", {"numerator": 6, "denominator": 8})
     assert result["success"] and result["ticks_per_bar"] == 288
     assert result["quarter_beats_per_bar"] == 3
     assert result["numerator"] is None and result["denominator"] is None
     assert result["numerator_requested"] == 6 and result["denominator_requested"] == 8
-    assert result["verification"] == "bar_tick_ratio_readback; no independent signature getters"
+    assert result["verification"] == "bar_tick_and_tempo_ratio_readback"
     restored = module.dispatch("arrangement.setTimeSignature", {"numerator": 4, "denominator": 4})
     assert restored["ticks_per_bar"] == 384 and restored["quarter_beats_per_bar"] == 4
 
@@ -1327,7 +1330,7 @@ def test_move_opens_snap_before_selected_witness_and_never_clears_between_witnes
     monkeypatch.setattr(native, "_reset_clip_selection", lambda *args: order.append("reset"))
     monkeypatch.setattr(native, "_snap_bar", lambda *args: order.append("snap"))
 
-    def selected(window, connection, clip, start, end=None, witness_out=None):
+    def selected(window, connection, clip, start, end=None, *, witness_out=None, grid):
         order.append("select")
         if witness_out is not None:
             witness_out.update(selected_timeline="S-with-range")
@@ -1701,7 +1704,7 @@ def test_clear_time_selection_full_playlist_scan_recovers_ruler_without_tracks(m
     monkeypatch.setattr(
         native, "_command", lambda *args: {"success": True, "start_ticks": 0, "end_ticks": -1}
     )
-    result = native.clear_time_selection(None, window)
+    result = native._clear_time_selection_windows(None, window)
     assert result["status"] == "cleared"
     assert len(calls) == 10
     assert window.calls == [("click", (759, 137), {"count": 2})]
@@ -1750,7 +1753,9 @@ def test_placement_recalibrates_point_and_rechecks_overlap_after_snap(monkeypatc
     post_menu_clips = [clip] if new_overlap else []
     views = iter([(1, first, [], []), (1, after, post_menu_clips, []), (1, after, [clip], [])])
     monkeypatch.setattr(native, "_view", lambda *args: next(views))
-    monkeypatch.setattr(native, "_select", lambda *args: {"start_ticks": 0, "end_ticks": 384})
+    monkeypatch.setattr(
+        native, "_select", lambda *args, **kwargs: {"start_ticks": 0, "end_ticks": 384},
+    )
     if new_overlap:
         with pytest.raises(RuntimeError, match="overlap was not authorized"):
             native.place_clip(None, 1, 1, pattern_index=1)
@@ -1819,3 +1824,165 @@ def test_target_ocr_still_rejects_conflicting_nonflat_locations(monkeypatch, no_
     monkeypatch.setattr(native, "_target_records", no_live_clip_captures)
     with pytest.raises(RuntimeError, match="conflicting clip locations"):
         native._target_clip(Window(), 1, grid, [], "Beat", 1, 1)
+
+
+def test_clear_selection_uses_direct_fl_call_and_verifies_readback(controller):
+    module, host = controller
+    bounds = [96, 384]
+    module.arrangement.selectionStart = lambda: bounds[0]
+    module.arrangement.selectionEnd = lambda: bounds[1]
+    module.arrangement.selectionIsActive = lambda: bounds[1] > bounds[0]
+    module.arrangement.selectionClear = lambda: bounds.__setitem__(slice(None), [-1, -1])
+    assert module.dispatch("arrangement.clearSelection", {}) == {
+        "success": True,
+        "status": "cleared",
+        "ruler_point": None,
+        "start_ticks": -1,
+        "end_ticks": -1,
+        "unit": "ticks",
+    }
+    assert not host.calls
+    bounds[:] = [96, 384]
+    module.arrangement.selectionClear = lambda: None
+    with pytest.raises(RuntimeError, match="not cleared"):
+        module.dispatch("arrangement.clearSelection", {})
+
+
+def test_clear_selection_falls_back_only_when_api_reports_unavailable(monkeypatch):
+    window = Window()
+    calls = []
+    monkeypatch.setattr(
+        native, "_clear_time_selection_windows",
+        lambda connection, windows: calls.append(windows) or {"success": True},
+    )
+    conn = SimpleNamespace(send_command=lambda *_, **__: {"success": False, "supported": False})
+    assert native.clear_time_selection(conn, window)["success"]
+    assert calls == [window]
+    conn.send_command = lambda *_, **__: {"success": False, "error": "timeout"}
+    with pytest.raises(RuntimeError, match="timeout"):
+        native.clear_time_selection(conn, window)
+    assert calls == [window]
+
+
+def test_visible_playlist_clips_snapshot_reads_exact_ticks_without_live_connection(monkeypatch):
+    from fl_studio_mcp.tools import snapshot
+
+    registry = Registry()
+    tools.register_arrangement_tools(registry)
+    tool = registry.tools["fl_get_visible_playlist_clips"]
+    monkeypatch.setattr(tools, "get_connection", lambda: pytest.fail("snapshot mode is offline"))
+
+    def parse(path, digest):
+        assert (path, digest) == ("arrangement.flp", "digest")
+        return {
+            "scope": "saved_snapshot_not_live_memory",
+            "skipped_playlist_events": 0,
+            "snapshot": {"sha256": digest},
+            "patterns": [{"index": 5, "name": "Kick"}],
+            "channels": [{"index": 0, "name": "Reference"}],
+            "clips": [
+                {"position": 96, "end_ticks": 480, "track": 40, "arrangement": 1,
+                 "pattern": 5, "channel": None},
+                {"position": 96, "end_ticks": 192, "track": 40, "arrangement": 1,
+                 "pattern": None, "channel": 0},
+            ],
+        }
+
+    monkeypatch.setattr(snapshot, "parse_snapshot", parse)
+    assert not tool(snapshot_path="arrangement.flp")["success"]
+    result = tool(snapshot_path="arrangement.flp", expected_sha256="digest")
+    assert result["coverage"] == "saved_snapshot"
+    assert result["clip_enumeration_complete"] and result["visible_tracks"] is None
+    assert [(c["name"], c["start_ticks"], c["end_ticks"]) for c in result["clips"]] == [
+        ("Kick", 96, 480),
+        ("Reference", 96, 192),
+    ]
+
+
+def test_clip_selection_reuses_calibrated_ruler_when_api_clears_range(monkeypatch):
+    window = Window()
+    grid = SimpleNamespace(first_visible_bar=lambda: 1, x=lambda bar: 200, ruler_y=56)
+    clip = {"rect": (210, 100, 250, 120)}
+    monkeypatch.setattr(native, "_playlist", lambda window: 2)
+    monkeypatch.setattr(native, "clear_time_selection", lambda *args: {"ruler_point": None})
+    monkeypatch.setattr(
+        native, "_command", lambda *args: {"start_ticks": 0, "end_ticks": 384},
+    )
+
+    def capture(actual_window, hwnd, source, neutral):
+        assert (actual_window, hwnd, source, neutral) == (window, 2, clip, (208, 56))
+        return {}
+
+    monkeypatch.setattr(native, "_selection_cycle", capture)
+    result = native._select(window, None, clip, 0, 384, grid=grid)
+    assert result["selection_witness"] == "reversible_stable_clip_pixels"
+
+
+def test_api45_reads_displayed_and_quarter_tempo_separately(controller):
+    module, host = controller
+    host.denominator = 8
+    host.numerator = 6
+    host.bpm = 160.123
+    module.midi.REC_Tempo = 1073741829
+
+    def read_event(event_id):
+        assert event_id == module.midi.REC_Tempo
+        return 160123
+
+    module.mixer.getAutoSmoothEventValue = read_event
+    timing = module.dispatch("arrangement.getTiming", {})
+    assert timing["quarter_bpm"] == pytest.approx(80.0615)
+    assert timing["display_bpm"] == 160.123
+    assert timing["ui_to_quarter_ratio"] == 2
+    assert timing["quarter_beats_per_bar"] == 3
+
+    module.mixer.getAutoSmoothEventValue = lambda event_id: 247463936
+    timing = module.dispatch("arrangement.getTiming", {})
+    assert "display_bpm" not in timing
+
+
+@pytest.mark.parametrize(
+    ("tempo_event", "setters_work", "expected_status"),
+    [(True, True, "applied"), (True, False, "unverified"), (False, True, "unverified")],
+)
+def test_verify_same_bar_length_time_signature_change(
+    controller, tempo_event, setters_work, expected_status,
+):
+    module, host = controller
+    host.numerator, host.denominator = 6, 8
+    if tempo_event:
+        module.midi.REC_Tempo = 1073741829
+        module.mixer.getAutoSmoothEventValue = lambda event: round(host.bpm * 1000)
+    if not setters_work:
+        module.general.setNumerator = lambda value: None
+        module.general.setDenominator = lambda value: None
+    result = module.dispatch("arrangement.setTimeSignature", {"numerator": 3, "denominator": 4})
+    assert result["ticks_per_bar"] == 288
+    assert result["status"] == expected_status
+    assert result["success"] is (expected_status == "applied")
+    if expected_status == "unverified":
+        assert result["inspect_project_before_retry"]
+        assert "tempo ratio" in result["error"].lower()
+
+
+def test_snapshot_clip_read_reports_flpkit_skipped_events(tmp_path, caplog):
+    from hashlib import sha256
+
+    from flpkit.codec import frame_event
+    from test_snapshot import snapshot_bytes
+
+    good = snapshot_bytes()
+    payload = good[22:] + frame_event(233, b"x") + frame_event(233, b"unsupported")
+    data = good[:18] + len(payload).to_bytes(4, "little") + payload
+    path = tmp_path / "partial.flp"
+    path.write_bytes(data)
+
+    registry = Registry()
+    tools.register_arrangement_tools(registry)
+    result = registry.tools["fl_get_visible_playlist_clips"](str(path), sha256(data).hexdigest())
+
+    assert caplog.text.count("skipping playlist event") == 2
+    assert result["success"] and not result["clip_enumeration_complete"]
+    assert result["skipped_playlist_events"] == 2
+    assert len(result["clips"]) == 1
+    assert result["clips"][0]["start_ticks"] == 384

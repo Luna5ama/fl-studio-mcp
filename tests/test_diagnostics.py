@@ -42,6 +42,24 @@ class Connection:
         return self.summary
 
 
+def test_introspect_reads_controller_surface_in_transaction(monkeypatch):
+    response = {"success": True, "midi_api_version": 45, "modules": {}}
+    connection = Connection(None)
+
+    def send(action):
+        assert connection.locked
+        connection.calls.append(action)
+        return response
+
+    connection.send_command = send
+    monkeypatch.setattr(diagnostics, "get_connection", lambda: connection)
+    registry = Registry()
+    diagnostics.register_diagnostic_tools(registry)
+    assert registry.tools["fl_introspect_api"]() == response
+    assert connection.calls == ["system.introspect"]
+    assert not connection.locked
+
+
 def registered_summary(monkeypatch, summary, reader):
     connection = Connection(summary)
     registry = Registry()
@@ -141,4 +159,42 @@ def test_failed_native_summary_does_not_attempt_ocr_or_retry(monkeypatch):
     connection, summary = registered_summary(monkeypatch, original, must_not_read)
     assert summary() == original
     assert connection.calls == ["system.getProjectSummary"]
+    assert not connection.locked
+
+
+@pytest.mark.parametrize("failed_action", [None, "transport.getStatus"])
+def test_project_state_reads_live_midi_without_ui_or_mutation(monkeypatch, failed_action):
+    replies = {
+        "system.getProjectSummary": {"success": True, "tempo": 100, "changed": 1},
+        "transport.getStatus": {"success": True, "is_playing": False},
+        "projectFiles.status": {"success": True, "changed": 1},
+    }
+    if failed_action:
+        replies[failed_action] = {"success": False, "error": "Timeout"}
+    connection = Connection(None)
+
+    def send(action):
+        assert connection.locked
+        connection.calls.append(action)
+        return replies[action]
+
+    def forbidden_ui(*args):
+        pytest.fail("MIDI-only state must not invoke toolbar UI")
+
+    connection.send_command = send
+    monkeypatch.setattr(diagnostics, "get_connection", lambda: connection)
+    monkeypatch.setattr(tempo_windows, "read_display_tempo", forbidden_ui)
+    registry = Registry()
+    diagnostics.register_diagnostic_tools(registry)
+    result = registry.tools["fl_get_project_state"]()
+    if failed_action:
+        assert result == {
+            "success": False, "failed_action": failed_action, "response": replies[failed_action]
+        }
+        assert connection.calls == list(replies)[:2]
+    else:
+        assert result["success"] and result["verification"] == "live_midi_api"
+        assert result["project"]["changed"] == result["file_status"]["changed"] == 1
+        assert result["transport"]["is_playing"] is False
+        assert connection.calls == list(replies)
     assert not connection.locked

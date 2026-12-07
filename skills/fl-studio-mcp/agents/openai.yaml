@@ -1,0 +1,7 @@
+interface:
+  display_name: "FL Studio MCP"
+  short_description: "Compose, arrange, mix, and export in a running FL Studio"
+  default_prompt: "Use $fl-studio-mcp to inspect the open FL Studio project and help me with it."
+
+policy:
+  allow_implicit_invocation: true

@@ -21,7 +21,9 @@ def _public_timing(connection, result):
     target = result if ("quarter_bpm" in result or "bpm" in result) else result.get("timing")
     if not isinstance(target, dict):
         return result
-    displayed = _display_tempo(connection)
+    from fl_studio_mcp.utils.tempo_windows import tempo_from_timing
+
+    displayed = tempo_from_timing(target) or _display_tempo(connection)
     quarter = target.get("quarter_bpm", target.get("bpm"))
     if quarter is not None and not math.isclose(quarter, displayed["quarter_bpm"], abs_tol=1e-8):
         raise RuntimeError("Tempo changed while reading timing metadata")
@@ -83,15 +85,15 @@ def _api(action, params=None):
         connection = get_connection()
         with connection.transaction():
             if action == "setTimeSignature":
-                # The public result uses displayed tempo; reject an unreadable
-                # toolbar before changing the host's meter.
+                # Verify the displayed tempo can be read before changing the meter.
                 _display_tempo(connection)
             started = True
             result = connection.send_command("arrangement." + action, params or {}, timeout=10.0)
             if result.get("success"):
                 result = _public_timing(connection, result)
         if mutation and not result.get("success"):
-            return {**result, "status": "unknown", "inspect_project_before_retry": True}
+            status = "unverified" if result.get("status") == "unverified" else "unknown"
+            return {**result, "status": status, "inspect_project_before_retry": True}
         return result
     except ValueError as exc:
         return {"success": False, "status": "failed", "error": str(exc)}
@@ -123,6 +125,46 @@ def _native(function, *args, **kwargs):
 def _positive(value, name):
     if type(value) is not int or value < 1:
         raise ValueError(name + " must be a positive integer (one-based)")
+
+
+def _inspect_snapshot_clips(snapshot_path, expected_sha256):
+    from fl_studio_mcp.tools.snapshot import parse_snapshot
+
+    try:
+        snapshot = parse_snapshot(snapshot_path, expected_sha256)
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
+        return {"success": False, "status": "failed", "error": str(exc)}
+
+    pattern_names = {p["index"]: p["name"] for p in snapshot["patterns"]}
+    channel_names = {c["index"]: c["name"] for c in snapshot["channels"]}
+    clips = [
+        {
+            **clip,
+            "name": (
+                pattern_names.get(clip["pattern"])
+                if clip["pattern"] is not None
+                else channel_names.get(clip["channel"])
+            ),
+            "start_ticks": clip["position"],
+            "approximate_bar": None,
+        }
+        for clip in snapshot["clips"]
+    ]
+    skipped = snapshot["skipped_playlist_events"]
+    return {
+        "success": True,
+        "coverage": "saved_snapshot",
+        "clip_enumeration_complete": skipped == 0,
+        "skipped_playlist_events": skipped,
+        "clips": clips,
+        "visible_tracks": None,
+        "inspection_bounds": None,
+        "inspection_scope": snapshot["scope"],
+        "canvas_boundary_source": None,
+        "index_base": 1,
+        "notes": "Some source labels are unavailable. Use source indices and exact ticks.",
+        "snapshot": snapshot["snapshot"],
+    }
 
 
 def register_arrangement_tools(mcp: FastMCP) -> None:
@@ -178,10 +220,38 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
         return _native(delete_pattern, pattern_index, expected_name, confirm)
 
     @mcp.tool()
+    def fl_insert_empty_pattern_before(pattern_index: int, expected_name: str) -> dict:
+        """Insert an empty slot before a guarded existing pattern (native Insert one).
+
+        Later pattern indices and Playlist source references shift by one. Verifies
+        the empty slot and shifted names/lengths/colors. Never blindly retry unknown.
+        Windows English UI required; full clip/note verification needs a saved snapshot.
+        """
+        from fl_studio_mcp.utils.arrangement_windows import insert_empty_pattern_before
+
+        return _native(insert_empty_pattern_before, pattern_index, expected_name)
+
+    @mcp.tool()
+    def fl_finish_empty_pattern_insert(
+        pattern_index: int, expected_pid: int, expected_project_title: str,
+    ) -> dict:
+        """Recover only a verified blank Pattern N name form from native Insert one.
+
+        Refuses nonempty text, nondefault target, transport, different PID/project,
+        or any other visible form. Closes that exact form and verifies host readiness.
+        """
+        from fl_studio_mcp.utils.arrangement_windows import finish_empty_pattern_insert
+
+        return _native(
+            finish_empty_pattern_insert, pattern_index, expected_pid, expected_project_title
+        )
+
+    @mcp.tool()
     def fl_get_timing() -> dict:
         """Read FL display BPM plus quarter-note BPM, PPQ and bar length.
 
-        Displayed tempo uses verified Windows toolbar OCR and requires visible FL UI.
+        Reads displayed tempo through MIDI API 45 when available. The compatibility
+        fallback uses English toolbar OCR and needs visible FL UI.
         There are no independent MIDI time-signature numerator/denominator getters.
         """
         return _api("getTiming")
@@ -190,8 +260,8 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
     def fl_set_tempo(bpm: float) -> dict:
         """Set BPM from 10 to 522 to match FL's displayed tempo (Windows, API 38+).
 
-        The toolbar value and quarter-note API value determine the meter conversion;
-        the resulting displayed value is read back. Keep FL visible and untouched.
+        The displayed and quarter-note readings determine the meter conversion.
+        Both values are verified after the write. Older controllers use toolbar OCR.
         """
         return _set_displayed_tempo(bpm)
 
@@ -199,10 +269,10 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
     def fl_set_time_signature(numerator: int, denominator: int = 4) -> dict:
         """Set global time signature (API 38+), with displayed-BPM verification.
 
-        Requires Windows, English FL UI/OCR, and a visible unobstructed toolbar.
-        The toolbar is checked before editing. Readback verifies bar-tick ratio
-        (e.g. 6/8 = 3 quarter-note beats), without independently proving numerator
-        or denominator. FL may adjust quarter-note tempo
+        Displayed BPM is checked before editing. Older controllers need a visible
+        English FL toolbar for OCR. Verification combines bar length and the ratio
+        of displayed BPM to quarter-note BPM. Inconclusive readback returns
+        status=unverified. FL may adjust quarter-note tempo
         when the denominator changes. Existing time-signature markers are not edited.
         """
         return _api("setTimeSignature", {"numerator": numerator, "denominator": denominator})
@@ -211,8 +281,8 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
     def fl_get_playlist(start_track: int = 1, count: int = 32) -> dict:
         """Read Playlist tracks and timeline selection. Ordinary clips are not exposed by MIDI.
 
-        Use fl_get_visible_playlist_clips for bounded UI inspection, never as a complete
-        enumeration of hidden/offscreen/stacked clips. Track indices are one-based.
+        Use fl_get_visible_playlist_clips for bounded live inspection or to read a saved
+        snapshot with exact clip ticks. Track indices are one-based.
         """
         return _api("getPlaylist", {"start_track": start_track, "count": count})
 
@@ -229,13 +299,24 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
         return _api("setTrack", params)
 
     @mcp.tool()
-    def fl_get_visible_playlist_clips() -> dict:
-        """Inspect visible, fully readable clip labels and approximate bar positions.
+    def fl_get_visible_playlist_clips(
+        snapshot_path: str | None = None, expected_sha256: str | None = None,
+    ) -> dict:
+        """Inspect visible live clips, or list clips from an explicitly supplied saved FLP.
 
-        Requires an unobstructed English Playlist with at least three readable ruler
-        labels and consecutive, unique track labels. Hidden/truncated/stacked clips may be omitted.
-        Use fl_get_playlist_clip to select one target and read exact time boundaries.
+        Pass snapshot_path and expected_sha256 together for exact ticks from the file,
+        including offscreen and stacked clips. Snapshot mode reports skipped Playlist
+        events and never queries live FL.
+        Without a snapshot, live inspection requires an unobstructed English Playlist
+        with three readable ruler labels and consecutive, unique track labels.
+        Hidden/truncated/stacked clips may be omitted in live mode.
         """
+        if snapshot_path is not None and expected_sha256 is not None:
+            return _inspect_snapshot_clips(snapshot_path, expected_sha256)
+        if snapshot_path is not None or expected_sha256 is not None:
+            return {"success": False, "status": "failed",
+                    "error": "snapshot_path and expected_sha256 must be supplied together"}
+
         from fl_studio_mcp.utils.arrangement_windows import inspect_visible_clips
 
         return _native(inspect_visible_clips)
@@ -257,6 +338,41 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
         return _native(inspect_clip, name, track, start_bar)
 
     @mcp.tool()
+    def fl_inspect_pattern_placement(
+        pattern_index: int, expected_pattern: str, track: int, start_bar: int,
+    ) -> dict:
+        """Locate a target with native track/bar scrolling, no clip writing.
+
+        Checks active pattern plus the unique current Playlist source caption,
+        calibrated ruler/track rows and window ownership. Changes view/tool/selector.
+        """
+        from fl_studio_mcp.utils.playlist_placement import inspect_placement
+
+        return _native(inspect_placement, pattern_index, expected_pattern, track, start_bar)
+
+    @mcp.tool()
+    def fl_place_pattern_clip_exact(
+        pattern_index: int, expected_pattern: str, track: int, start_bar: int,
+        snapshot_path: str, expected_sha256: str, save_path: str,
+        reference_paths: list[str] | None = None,
+    ) -> dict:
+        """Draw exactly once into a snapshot-proven empty target and save to a NEW FLP.
+
+        Requires the current clean hashed snapshot and unique named pattern. Uses
+        native pattern selection, Playlist source caption and calibrated Draw grid,
+        without Picker list OCR/dragging. Validates exactly one new clip at exact
+        ticks/source/track/length and all old clips/notes/channels plus live routes.
+        Refuses duplicates, overlap, multiple arrangements or existing save_path.
+        Unknown after Draw must be inspected; NEVER automatically repeat this call.
+        """
+        from fl_studio_mcp.utils.playlist_placement import place_exact
+
+        return _native(
+            place_exact, pattern_index, expected_pattern, track, start_bar,
+            snapshot_path, expected_sha256, save_path, reference_paths or [],
+        )
+
+    @mcp.tool()
     def fl_place_pattern_clip(
         pattern_index: int, track: int, start_bar: int = 1, allow_overlap: bool = False
     ) -> dict:
@@ -265,6 +381,8 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
         Windows English UI must show readable ruler/track labels. Changes local snap
         to Bar. Default overlap preflight covers only readable visible labels; it
         cannot prove absence of hidden/stacked clips. Unknown results require inspection.
+        Legacy Picker-dependent path. Prefer fl_place_pattern_clip_exact for a
+        clean-snapshot-guarded placement without requiring a visible Picker item.
         """
         from fl_studio_mcp.utils.arrangement_windows import place_clip
 
@@ -349,7 +467,7 @@ def register_arrangement_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
     def fl_clear_playlist_time_selection() -> dict:
-        """Clear timeline range selection by identified ruler double-click and MIDI readback."""
+        """Clear the timeline range through MIDI and verify that no selection remains."""
         from fl_studio_mcp.utils.arrangement_windows import clear_time_selection
 
         return _native(clear_time_selection)

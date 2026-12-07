@@ -55,9 +55,10 @@ class FLStudioTrigger:
                 ["osascript", "-e", script],
                 capture_output=True,
                 timeout=10,
+                check=True,
             )
             return True
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
             return False
         except Exception:
             # Fallback to pynput
@@ -162,7 +163,7 @@ def get_trigger() -> FLStudioTrigger:
     return _trigger
 
 
-def trigger_fl_studio(delay: float = TRIGGER_DELAY) -> bool:
+def trigger_fl_studio(delay: float = 0.0) -> bool:
     """Convenience function to trigger FL Studio.
 
     Args:

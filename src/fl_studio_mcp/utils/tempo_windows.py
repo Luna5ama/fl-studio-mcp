@@ -1,4 +1,4 @@
-"""Read FL's displayed tempo from an owned toolbar word and its native hover hint."""
+"""Read displayed tempo, with an owned toolbar/OCR fallback for older controllers."""
 
 from __future__ import annotations
 
@@ -141,12 +141,11 @@ def _hint_summary(value):
     return " ".join(value.split())[:96]
 
 
-def _read_display_tempo(connection, window):
+def _read_display_tempo(connection, window, timing):
     original_pointer = tuple(window.mouse.position)
     try:
         window.require_foreground()
         root_bounds = window.rect(window.root)
-        timing = _command(connection, "arrangement.getTiming")
         quarter_bpm = _quarter_bpm(timing)
         ratios = _ratios(timing)
         toolbars = [
@@ -279,10 +278,26 @@ def _read_display_tempo(connection, window):
         window.mouse.position = original_pointer
 
 
+def tempo_from_timing(timing):
+    if "display_bpm" not in timing:
+        return None
+    return {
+        "bpm": timing["display_bpm"],
+        "quarter_bpm": timing["quarter_bpm"],
+        "tempo_unit": "displayed_bpm",
+        "ui_to_quarter_ratio": timing["ui_to_quarter_ratio"],
+        "verification": "midi_tempo_event_and_quarter_bpm",
+    }
+
+
 def read_display_tempo(connection, window=None) -> dict:
-    """Read displayed BPM without editing values; restore the pointer on every exit."""
+    """Read displayed BPM through MIDI when available; fall back to toolbar OCR."""
     with connection.transaction():
+        timing = _command(connection, "arrangement.getTiming")
+        display = tempo_from_timing(timing)
+        if display is not None:
+            return display
         if window is not None:
-            return _read_display_tempo(connection, window)
+            return _read_display_tempo(connection, window, timing)
         with FLWindows() as active:
-            return _read_display_tempo(connection, active)
+            return _read_display_tempo(connection, active, timing)

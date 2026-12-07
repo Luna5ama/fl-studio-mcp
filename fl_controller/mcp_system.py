@@ -8,6 +8,42 @@ import mixer
 import ui
 
 PROTOCOL_VERSION = 2
+_DOC_LIMIT = 512
+_MIDI_PREFIXES = ("FPT_", "REC_", "PME_", "GT_", "FromMIDI_", "EK_", "PIM_")
+
+
+def _introspect():
+    import arrangement
+    import device
+    import midi
+    import patterns
+    import playlist
+    import plugins
+    import transport
+
+    modules = {}
+    for module in (
+        general, ui, transport, channels, mixer, patterns, playlist, arrangement,
+        plugins, device, midi,
+    ):
+        names = dir(module)
+        if module is midi:
+            names = [name for name in names if name.startswith(_MIDI_PREFIXES)]
+        members = {}
+        for name in names:
+            value = getattr(module, name)
+            doc = getattr(value, "__doc__", None)
+            entry = {"callable": callable(value), "doc": doc[:_DOC_LIMIT] if doc else None}
+            if isinstance(value, (bool, int, float, str)):
+                entry["value"] = value
+            members[name] = entry
+        modules[module.__name__] = {"dir": names, "members": members}
+    return {
+        "midi_api_version": general.getVersion(),
+        "fl_version": ui.getVersion(5),
+        "doc_limit": _DOC_LIMIT,
+        "modules": modules,
+    }
 
 
 def _tempo_bpm():
@@ -33,6 +69,8 @@ def _tempo_bpm():
 
 
 def dispatch(action, params):
+    if action == "system.introspect":
+        return _introspect()
     if action == "system.getHint":
         return {"hint": ui.getHintMsg()}
     if action == "system.getCapabilities":

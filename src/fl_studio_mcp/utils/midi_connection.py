@@ -66,6 +66,11 @@ class MIDIConnection:
         self._hardware_dir = _get_fl_hardware_dir()
         self._command_file = self._hardware_dir / "mcp_command.json"
         self._response_file = self._hardware_dir / "mcp_response.json"
+        self._epoch_file = None
+        if self._hardware_dir.parent.name == "Hardware":
+            scripts = self._hardware_dir.parent.parent / "Piano roll scripts"
+            if scripts.is_dir():
+                self._epoch_file = scripts / "mcp_midi_epoch.json"
 
     @property
     def is_connected(self) -> bool:
@@ -199,6 +204,14 @@ class MIDIConnection:
             temporary = self._command_file.with_suffix(".tmp")
             temporary.write_text(json.dumps(command, indent=2), encoding="utf-8")
             temporary.replace(self._command_file)
+            epoch_file = getattr(self, "_epoch_file", None)
+            if epoch_file is not None:
+                epoch_temporary = epoch_file.with_suffix(".tmp")
+                epoch_temporary.write_text(json.dumps({
+                    "request_id": command["request_id"], "action": action,
+                    "issued_at": time.time(),
+                }), encoding="utf-8")
+                epoch_temporary.replace(epoch_file)
         except Exception as e:
             return {"success": False, "error": f"Failed to write command file: {e}"}
 

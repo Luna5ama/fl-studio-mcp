@@ -11,8 +11,10 @@ Trigger: Cmd+Opt+Y (macOS) or Ctrl+Alt+Y (Windows)
 Based on work from https://github.com/calvinw/fl-studio-mcp
 """
 
+import hashlib
 import json
 import os
+import time
 
 import flpianoroll as flp
 
@@ -82,6 +84,13 @@ def process_mcp_request():
         with open(REQUEST_FILE, 'r') as f:
             content = json.load(f)
 
+        if isinstance(content, dict) and content.get("protocol") == 3:
+            result = process_guarded_request(content)
+            if result.get("status") == "success":
+                with open(REQUEST_FILE, 'w') as f:
+                    f.write("[]")
+            return {**result, "request_id": content.get("request_id"), "protocol": 3}
+
         # Handle both single request (old format) and list of requests (new format)
         if isinstance(content, list):
             requests = content
@@ -94,37 +103,45 @@ def process_mcp_request():
         if not requests:
             return None
 
-        # Process all requests in order
+        batch_id = requests[0].get("_mcp_batch_id")
+        batch = {"batch_id": batch_id} if batch_id else {}
         total_notes = 0
         notes_deleted = 0
 
-        for request in requests:
-            action = request.get("action")
-
-            if action == "clear":
-                # Clear all notes
-                count = flp.score.noteCount
-                for i in range(count - 1, -1, -1):
-                    flp.score.deleteNote(i)
-                notes_deleted += count
-            elif action == "delete_notes":
-                result = delete_notes_from_piano_roll(request)
-                if result and result.get("status") == "success":
-                    notes_deleted += result.get("notes_deleted", 0)
-            elif action == "add_chord":
-                result = add_chord_to_piano_roll(request)
-                if result and result.get("status") == "success":
-                    total_notes += result.get("notes_added", 0)
-            elif action == "add_notes":
-                result = add_notes_to_piano_roll(request)
-                if result and result.get("status") == "success":
-                    total_notes += result.get("notes_added", 0)
+        for index, request in enumerate(requests):
+            try:
+                action = request.get("action")
+                if action == "refresh":
+                    continue
+                if action == "clear":
+                    for i in range(flp.score.noteCount - 1, -1, -1):
+                        flp.score.deleteNote(i)
+                        notes_deleted += 1
+                    continue
+                if action == "delete_notes":
+                    result = delete_notes_from_piano_roll(request)
+                elif action == "add_chord":
+                    result = add_chord_to_piano_roll(request)
+                elif action == "add_notes":
+                    result = add_notes_to_piano_roll(request)
+                else:
+                    raise ValueError(f"Unknown Piano Roll action: {action}")
+                if result.get("status") != "success":
+                    raise RuntimeError(result.get("message", "Piano Roll edit failed"))
+                total_notes += result.get("notes_added", 0)
+                notes_deleted += result.get("notes_deleted", 0)
+            except Exception as error:
+                return {
+                    **batch, "status": "error", "requests_processed": index,
+                    "message": f"Request {index + 1} failed and may have partly applied: {error}",
+                }
 
         # Clear the request queue after processing
         with open(REQUEST_FILE, 'w') as f:
             f.write("[]")
 
         return {
+            **batch,
             "status": "success",
             "requests_processed": len(requests),
             "notes_added": total_notes,
@@ -133,6 +150,130 @@ def process_mcp_request():
 
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+def score_records():
+    records = []
+    names = ("number", "time", "length", "velocity", "pan", "color", "fcut", "fres",
+             "slide", "porta", "pitchofs", "muted", "group", "release", "repeats")
+    for index in range(flp.score.noteCount):
+        note = flp.score.getNote(index)
+        records.append({name: getattr(note, name) for name in names if hasattr(note, name)})
+    return records
+
+
+def notes_fingerprint(records):
+    normalized = sorted(records, key=lambda n: json.dumps(n, sort_keys=True))
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def process_guarded_request(request):
+    """Finite semantic protocol, validated in the host before any note mutation."""
+    try:
+        if not isinstance(request.get("request_id"), str) or time.time() > request["expires_at"]:
+            raise ValueError("Guarded request expired or has no request identity")
+        target = request["target"]
+        try:
+            import channels
+            import general
+            import patterns
+            import transport
+        except ImportError:
+            # FL26 Piano Roll Python does not expose MIDI modules. The exclusive
+            # owner binds the last actual MIDI identity observation and owned
+            # native caption to this callback. This is not an atomic host getter.
+            guard_path = os.path.join(get_script_dir(), "mcp_target_guard.json")
+            with open(guard_path, 'r') as f:
+                guard = json.load(f)
+            # FL sandboxes the Piano Roll interpreter to this mailbox directory.
+            # The external MCP MIDI client mirrors only its latest request epoch here.
+            command_path = os.path.join(get_script_dir(), "mcp_midi_epoch.json")
+            with open(command_path, 'r') as f:
+                last_command = json.load(f)
+            if (guard.get("request_id") != request["request_id"] or guard.get("target") != target
+                    or guard.get("pid") != os.getpid() or time.time() > guard["expires_at"]
+                    or guard.get("last_midi_request_id") != last_command.get("request_id")
+                    or last_command.get("action") != "channels.getSelected"):
+                raise ValueError("MIDI/caption target receipt expired or changed before callback")
+            actual = guard["target"]
+            verification = "exclusive_owner_midi_and_native_caption"
+            changed = None
+        else:
+            actual = {
+                "pattern_index": patterns.patternNumber(),
+                "pattern_name": patterns.getPatternName(patterns.patternNumber()),
+                "channel_index": channels.channelNumber(True),
+                "channel_name": channels.getChannelName(channels.channelNumber(True), True),
+            }
+            if transport.isPlaying() or transport.isRecording():
+                raise ValueError("Stop transport before a guarded score operation")
+            verification = "direct_host_midi_modules"
+            changed = general.getChangedFlag()
+        if actual != target:
+            raise ValueError("Host pattern/channel identity differs from the guarded target")
+        records = score_records()
+        fingerprint = notes_fingerprint(records)
+        action = request["action"]
+        if action == "read_target_notes":
+            return {"status": "success", "target": actual, "ppq": flp.score.PPQ,
+                    "notes": records, "notes_sha256": fingerprint,
+                    "host_changed": changed, "target_verification": verification}
+        if action != "replace_target_notes":
+            raise ValueError("Unsupported guarded action")
+        if fingerprint != request.get("expected_notes_sha256"):
+            raise ValueError("Target notes changed since the caller's fresh read")
+        sent = request["notes"]
+        # Validate the entire replacement and create detached notes BEFORE deleting anything.
+        prepared = []
+        for record in sent:
+            if not isinstance(record, dict) or not set(record) <= set(records[0] if records else (
+                "number", "time", "length", "velocity", "pan", "color", "fcut", "fres",
+                "slide", "porta", "pitchofs", "muted", "group", "release", "repeats"
+            )):
+                raise ValueError("Unsupported note property")
+            if type(record.get("number")) is not int or not 0 <= record["number"] <= 127:
+                raise ValueError("Note number must be MIDI 0..127")
+            for name in ("time", "length"):
+                if type(record.get(name)) is not int or record[name] < 0:
+                    raise ValueError("Note times must be nonnegative integer ticks")
+            for name in ("velocity", "pan", "release"):
+                if name in record and not 0 <= record[name] <= 1:
+                    raise ValueError("Note " + name + " must be 0..1")
+            note = flp.Note()
+            for name, value in record.items():
+                setattr(note, name, value)
+            prepared.append(note)
+        # Identity comes from host MIDI modules where available, otherwise from
+        # the PID/request/epoch-bound external MIDI+caption receipt. The latter
+        # requires the documented exclusive owner; score CAS is checked here.
+        backups = [flp.score.getNote(i).clone() for i in range(flp.score.noteCount)]
+        try:
+            for index in range(flp.score.noteCount - 1, -1, -1):
+                flp.score.deleteNote(index)
+            for note in prepared:
+                flp.score.addNote(note)
+            # Verify the musical coordinates in this callback before reporting completion.
+            expected = sorted((n.number, n.time, n.length) for n in prepared)
+            actual_coordinates = sorted(
+                (flp.score.getNote(i).number, flp.score.getNote(i).time,
+                 flp.score.getNote(i).length) for i in range(flp.score.noteCount)
+            )
+            if actual_coordinates != expected:
+                raise RuntimeError("Host note readback differs from the prepared replacement")
+        except Exception:
+            for index in range(flp.score.noteCount - 1, -1, -1):
+                flp.score.deleteNote(index)
+            for note in backups:
+                flp.score.addNote(note)
+            raise
+        after = score_records()
+        return {"status": "success", "target": actual, "ppq": flp.score.PPQ,
+                "notes": after, "notes_sha256": notes_fingerprint(after),
+                "before_notes_sha256": fingerprint, "host_changed": changed,
+                "target_verification": verification}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
 
 
 def add_chord_to_piano_roll(request):

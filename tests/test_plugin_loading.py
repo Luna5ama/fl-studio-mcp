@@ -425,6 +425,8 @@ def test_slot_ocr_normalization_keeps_destination_numbers_exact():
     assert _normalize("5(ot5") == _normalize("Slot 5")
     assert _normalize("Slot 10") != _normalize("Slot 1")
     assert _normalize("Other Slot 1") != _normalize("Slot 1")
+    assert _normalize("gpen in new channel") == _normalize("Open in new channel")
+    assert _normalize("gpen in selected channel") != _normalize("Open in new channel")
 
 
 def test_native_activation_failure_is_never_retried(database, monkeypatch):
@@ -465,6 +467,7 @@ def test_native_activation_failure_is_never_retried(database, monkeypatch):
     result = functions["fl_add_plugin"]("Installed/Generators/VST3/Synth.fst", "generator")
     assert not result["success"]
     assert actions == [
+        "pluginManagement.prepareBrowser",
         "plugins.beginLoad",
         "plugins.getLoadStatus",
         "plugins.confirmLoadMenu",
@@ -596,6 +599,8 @@ def test_public_add_activates_fl_inside_transaction_before_begin_load(
         def send_command(self, action, params):
             assert state["locked"] and state["activated"]
             events.append(action)
+            if action == "pluginManagement.prepareBrowser":
+                return {"success": True}
             if action == "plugins.beginLoad":
                 return {
                     "success": True,
@@ -632,6 +637,7 @@ def test_public_add_activates_fl_inside_transaction_before_begin_load(
         assert events == [
             "transaction_enter",
             "activate",
+            "pluginManagement.prepareBrowser",
             "plugins.beginLoad",
             "plugins.getLoadStatus",
             "window_context_exit",

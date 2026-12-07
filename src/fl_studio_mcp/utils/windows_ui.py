@@ -13,6 +13,9 @@ from fl_studio_mcp.utils.windows_plugin_menu import _find_action
 class FLWindows:
     """Operate only windows belonging to the foreground FL Studio process."""
 
+    def __init__(self, activate=True):
+        self._activate_on_enter = activate
+
     def __enter__(self):
         if sys.platform != "win32":
             raise RuntimeError("This operation requires Windows")
@@ -54,7 +57,8 @@ class FLWindows:
         self.keyboard = Keyboard()
         self.mouse = Mouse()
         try:
-            self.activate()
+            if self._activate_on_enter:
+                self.activate()
         except Exception:
             u.SetThreadDpiAwarenessContext(self._previous_dpi)
             raise

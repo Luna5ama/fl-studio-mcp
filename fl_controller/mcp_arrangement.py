@@ -116,8 +116,9 @@ def _tempo_mode():
 def _timing():
     ppq = general.getRecPPQ()
     ppb = general.getRecPPB()
-    return {
-        "quarter_bpm": _tempo_mode()[0],
+    quarter = _tempo_mode()[0]
+    timing = {
+        "quarter_bpm": quarter,
         "tempo_unit": "quarter_note_bpm",
         "ppq": ppq,
         "ticks_per_bar": ppb,
@@ -128,6 +129,24 @@ def _timing():
         "denominator_readback_supported": False,
         "time_signature_marker_coverage": "global_only",
     }
+    # On API 45 the tempo event is in milli-BPM in the toolbar's beat unit.
+    # getCurrentTempo uses quarter notes, including when the denominator changes.
+    if (
+        general.getVersion() == 45
+        and hasattr(mixer, "getAutoSmoothEventValue")
+        and hasattr(midi, "REC_Tempo")
+    ):
+        try:
+            raw = mixer.getAutoSmoothEventValue(midi.REC_Tempo)
+        except (ValueError, RuntimeError, TypeError):
+            return timing
+        if type(raw) is int and 10000 <= raw <= 522000:
+            displayed = raw / 1000
+            for ratio in (0.25, 0.5, 1.0, 2.0, 4.0, 8.0):
+                if math.isclose(displayed, quarter * ratio, rel_tol=0, abs_tol=0.0011):
+                    timing.update(display_bpm=displayed, ui_to_quarter_ratio=ratio)
+                    break
+    return timing
 
 
 def _selection():
@@ -173,6 +192,20 @@ def dispatch(action, params):
         return {"success": True, **_timing()}
     if command == "getSelection":
         return {"success": True, **_selection(), "unit": "ticks"}
+    if command == "clearSelection":
+        clear = getattr(arrangement, "selectionClear", None)
+        active = getattr(arrangement, "selectionIsActive", None)
+        if clear is None or active is None:
+            return {"success": False, "supported": False}
+        _stopped()
+        clear()
+        selection = _selection()
+        if active() or selection["end_ticks"] > selection["start_ticks"] >= 0:
+            raise RuntimeError("Timeline selection was not cleared")
+        return {
+            "success": True, "status": "cleared", "ruler_point": None,
+            **selection, "unit": "ticks",
+        }
     if command == "openPlaylistMenu":
         raise RuntimeError(
             "Open the Playlist caption menu through the Windows helper; "
@@ -302,10 +335,12 @@ def dispatch(action, params):
         # Windows API45 is asymmetric: getter reports quarter-note tempo, while
         # setter consumes the displayed tempo (6/8: write160 -> read80).
         mixer.setCurrentTempo(float(displayed), mode)
-        actual, unused = _tempo_mode()
-        if abs(actual - expected) > 0.01:
+        timing = _timing()
+        if abs(timing["quarter_bpm"] - expected) > 0.01:
             raise RuntimeError("Quarter-note tempo readback does not match the expected value")
-        return {"success": True, "display_bpm_written": float(displayed), **_timing()}
+        if "display_bpm" in timing and abs(timing["display_bpm"] - displayed) > 0.0011:
+            raise RuntimeError("Displayed tempo readback does not match the requested BPM")
+        return {"success": True, "display_bpm_written": float(displayed), **timing}
     if command == "setTimeSignature":
         numerator = _integer(params.get("numerator"), "numerator", 1, 32)
         denominator = params.get("denominator")
@@ -316,15 +351,31 @@ def dispatch(action, params):
         general.setNumerator(numerator)
         general.setDenominator(denominator)
         actual = _timing()
-        if actual["ticks_per_bar"] * denominator != numerator * actual["ppq"] * 4:
-            raise RuntimeError("Time signature bar-tick ratio readback does not match")
-        return {
-            "success": True,
-            "status": "applied",
+        result = {
             **actual,
             "numerator_requested": numerator,
             "denominator_requested": denominator,
-            "verification": "bar_tick_ratio_readback; no independent signature getters",
+        }
+        ratio = actual.get("ui_to_quarter_ratio")
+        if actual["ticks_per_bar"] * denominator != numerator * actual["ppq"] * 4:
+            error = "Time signature bar-tick ratio readback does not match"
+        elif ratio is None:
+            error = "The tempo ratio is unavailable for time signature verification"
+        elif ratio != denominator / 4:
+            error = "The tempo ratio does not match the requested time signature denominator"
+        else:
+            return {
+                "success": True,
+                "status": "applied",
+                **result,
+                "verification": "bar_tick_and_tempo_ratio_readback",
+            }
+        return {
+            "success": False,
+            "status": "unverified",
+            **result,
+            "error": error,
+            "inspect_project_before_retry": True,
         }
     if command == "setTrack":
         index = _integer(params.get("track"), "track", 1, playlist.trackCount())

@@ -8,12 +8,15 @@ from typing import Literal
 
 from fl_studio_mcp.utils.connection import get_connection
 from fl_studio_mcp.utils.project_files_windows import (
+    RenderOperationError,
     create_sample_channel,
     input_audio_path,
     output_path,
     prepare_playlist,
     render_wav_file,
+    save_current_project,
     save_project_file,
+    validate_wav_format,
 )
 
 
@@ -37,6 +40,53 @@ def _wait_transport_mode(conn, expected, timeout=3):
 
 
 def register_project_file_tools(mcp):
+    @mcp.tool()
+    def fl_cancel_unstarted_render(
+        expected_pid: int, expected_project: str, expected_hwnd: int, staging_directory: str
+    ) -> dict:
+        """Recover only this verified pending render dialog, never an active render.
+
+        Requires its prior inspection HWND, expected FL PID/project basename and
+        empty .mcp-render-* directory. Rechecks Start present/Abort absent twice,
+        then closes only that TWAVRenderForm. Does not generically dismiss modals.
+        Selection restoration is separate and its outcome must be inspected.
+        """
+        from fl_studio_mcp.utils.project_files_windows import cancel_unstarted_render
+
+        try:
+            connection = get_connection()
+            with connection.transaction():
+                connection.ensure_connected()
+                result = cancel_unstarted_render(
+                    expected_pid, expected_project, expected_hwnd, staging_directory
+                )
+                try:
+                    result["controller"] = connection.send_command("system.getCapabilities")
+                    result["selection"] = connection.send_command("arrangement.getSelection")
+                except (OSError, RuntimeError) as exc:
+                    result.update(
+                        success=False, status="cancelled_with_status_error", error=str(exc)
+                    )
+                return result
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"success": False, "error": str(exc)}
+
+    @mcp.tool()
+    def fl_inspect_render_state(expected_pid: int, expected_project: str) -> dict:
+        """Inspect this FL project's render form without input or dismissal.
+
+        expected_project is the current .flp basename, not a path. Native controls
+        and bounded OCR belong only to TWAVRenderForm in the exact expected PID.
+        This does not dismiss modals, start/cancel rendering or foreground FL.
+        """
+        from fl_studio_mcp.utils.project_files_windows import inspect_render_state
+
+        try:
+            with get_connection().transaction():
+                return inspect_render_state(expected_pid, expected_project)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"success": False, "error": str(exc)}
+
     @mcp.tool()
     def fl_import_sample(
         path: str,
@@ -94,6 +144,22 @@ def register_project_file_tools(mcp):
             }
 
     @mcp.tool()
+    def fl_save_current_project(expected_project: str, timeout: float = 30.0) -> dict:
+        """Save the named project already open in Windows FL Studio.
+
+        Pass the exact current .flp basename. Saving goes to FL Studio's existing
+        path. The tool checks the window identity and clean state through MIDI
+        without activating FL Studio. Use fl_save_project to choose a new path.
+        """
+        try:
+            timeout = _timeout(timeout, 300)
+            conn = get_connection()
+            with conn.transaction():
+                return save_current_project(conn, expected_project, timeout)
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"success": False, "status": "rejected", "error": str(exc)}
+
+    @mcp.tool()
     def fl_save_project(path: str, overwrite: bool = False, timeout: float = 30.0) -> dict:
         """Save As to an explicit absolute .flp filename and verify the written FLP.
 
@@ -139,22 +205,28 @@ def register_project_file_tools(mcp):
         render_scope: Literal["full_song", "current_selection", "pattern"] = "full_song",
         overwrite: bool = False,
         timeout: float = 600.0,
+        wav_format: Literal["pcm16", "pcm24", "float32"] | None = None,
     ) -> dict:
         """Render WAV, validate complete audio frames, and publish to an explicit path.
 
-        full_song clears the Playlist time selection and reports its before/after
-        boundaries; current_selection requires a positive existing selection;
+        full_song explicitly selects Full song in render options without clearing
+        the Playlist selection; current_selection requires a positive existing selection;
         pattern renders the selected Pattern. Song/Pattern mode is restored even
         after errors, with restoration status reported. Playback remains stopped.
         Actual sample rate, bit depth, channels and frames come from the WAV header.
         Additional enabled formats/stems stay in a unique staging folder.
         Never auto-retry an uncertain timeout while FL may still be rendering.
+        wav_format omitted preserves FL's current WAV setting. Explicit pcm16,
+        pcm24 or float32 selects and reads its native label before Start, checks
+        the actual WAV format tag/container/valid bits, and restores the prior
+        format if it changed. Sample rate/device are untouched.
         """
         try:
             destination = output_path(path, ".wav", overwrite)
             timeout = _timeout(timeout, 7200)
             if render_scope not in ("full_song", "current_selection", "pattern"):
                 raise ValueError("Invalid render_scope")
+            validate_wav_format(wav_format)
             conn = get_connection()
             with conn.transaction():
                 before = conn.send_command("transport.getStatus")
@@ -189,7 +261,11 @@ def register_project_file_tools(mcp):
                     ):
                         raise RuntimeError("FL Studio did not confirm the requested render mode")
                     started = True
-                    rendered = render_wav_file(conn, destination, overwrite, timeout, render_scope)
+                    args = (conn, destination, overwrite, timeout, render_scope)
+                    rendered = (
+                        render_wav_file(*args) if wav_format is None
+                        else render_wav_file(*args, wav_format=wav_format)
+                    )
                     result = {
                         "success": True,
                         **rendered,
@@ -202,13 +278,27 @@ def register_project_file_tools(mcp):
                         "error": str(exc),
                         "inspect_render_before_retry": started,
                     }
+                    if isinstance(exc, RenderOperationError):
+                        result["render_operation"] = exc.details
+                        if exc.details["recovery"].get("success"):
+                            result.update(
+                                status="failed_before_render", inspect_render_before_retry=False
+                            )
                 finally:
+                    defer = bool(result and result.get("render_operation", {}).get(
+                        "render_started_or_attempted"
+                    ) and not result.get("success"))
                     restoration = {
-                        "attempted": mode_attempted,
+                        "attempted": mode_attempted and not defer,
                         "mode": mode_before,
                         "success": not mode_attempted,
                     }
-                    if mode_attempted:
+                    if defer:
+                        restoration.update(
+                            success=False, deferred=True,
+                            error="Inspect active/unknown render before restoring mode"
+                        )
+                    if mode_attempted and not defer:
                         try:
                             restored = conn.send_command(
                                 "transport.setLoopMode", {"mode": mode_before}
@@ -242,6 +332,7 @@ def register_project_file_tools(mcp):
                     except (OSError, ValueError, RuntimeError, TimeoutError):
                         selection_after = None
                     if result is not None:
+                        selection_preserved = selection_before == selection_after
                         result.update(
                             transport_mode_restoration=restoration,
                             selection_before=selection_before,
@@ -251,6 +342,10 @@ def register_project_file_tools(mcp):
                                 if selection_after is not None
                                 else None
                             ),
+                            selection_restoration={
+                                "strategy": "preserved_without_clearing",
+                                "success": selection_preserved,
+                            },
                         )
                         if result["success"] and not restoration["success"]:
                             result.update(
@@ -258,6 +353,12 @@ def register_project_file_tools(mcp):
                                 status="rendered_with_restore_error",
                                 verified_audio=True,
                                 error=restoration["error"],
+                            )
+                        if result["success"] and not selection_preserved:
+                            result.update(
+                                success=False, status="rendered_with_restore_error",
+                                verified_audio=True,
+                                error="Original Playlist selection was not confirmed unchanged",
                             )
                 return result
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:

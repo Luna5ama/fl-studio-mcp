@@ -14,6 +14,42 @@ from fl_studio_mcp.utils.runtime_operations import load_operations
 
 def register_diagnostic_tools(mcp):
     @mcp.tool()
+    def fl_introspect_api() -> dict:
+        """Read the FL controller's actual MIDI API modules, versions and constants."""
+        try:
+            connection = get_connection()
+            with connection.transaction():
+                return connection.send_command("system.introspect")
+        except (RuntimeError, OSError) as exc:
+            return {"success": False, "error": str(exc)}
+
+    @mcp.tool()
+    def fl_get_project_state() -> dict:
+        """Read live project metadata, transport and saved-state flag through MIDI only.
+
+        Does not focus windows, hover the toolbar, trigger Piano Roll scripts or
+        change project/transport state. Metadata tempo uses quarter-note BPM;
+        use fl_get_project_summary separately for displayed toolbar BPM. The
+        current disk pathname and ordinary Playlist clips are not exposed here.
+        """
+        try:
+            connection = get_connection()
+            with connection.transaction():
+                state = {}
+                for key, action in (
+                    ("project", "system.getProjectSummary"),
+                    ("transport", "transport.getStatus"),
+                    ("file_status", "projectFiles.status"),
+                ):
+                    response = connection.send_command(action)
+                    if not response.get("success") or response.get("error"):
+                        return {"success": False, "failed_action": action, "response": response}
+                    state[key] = response
+                return {"success": True, "verification": "live_midi_api", **state}
+        except (RuntimeError, OSError) as exc:
+            return {"success": False, "error": str(exc)}
+
+    @mcp.tool()
     def fl_get_load_operations(limit: int = 20) -> dict:
         """List this MCP server session's plugin loads, including active IDs and progress."""
         try:
@@ -41,7 +77,8 @@ def register_diagnostic_tools(mcp):
     def fl_get_project_summary() -> dict:
         """Read current project metadata, displayed tempo and object counts.
 
-        Requires Windows, an English FL UI, English OCR and a visible, unobstructed tempo toolbar.
+        MIDI API 45 can read displayed BPM in the background. The compatibility
+        fallback needs a visible English tempo toolbar for OCR.
         tempo/bpm and beats_per_bar use displayed beats; quarter_bpm and
         quarter_beats_per_bar remain in quarter-note units. Unreadable tempo
         returns an error rather than a partially converted project summary.

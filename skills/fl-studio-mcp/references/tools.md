@@ -1,0 +1,126 @@
+# FL Studio MCP tool catalog
+
+Generated from the server's live `tools/list` (119 tools). Signature: `name(required, optional?)`. Full schemas: `.venv\Scripts\python.exe scripts\mcp_client.py --list`.
+
+- `fl_connect()` — Connect or reconnect to FL Studio via MIDI.
+- `fl_connection_status()` — Get the current FL Studio connection status.
+- `fl_play()` — Start or pause FL Studio playback.
+- `fl_stop()` — Stop FL Studio playback completely.
+- `fl_record()` — Toggle recording mode in FL Studio.
+- `fl_get_transport_status()` — Get current transport status including playback and recording state.
+- `fl_set_song_position(position, mode?)` — Set the playback position in FL Studio.
+- `fl_get_song_length()` — Get the total length of the current song/pattern.
+- `fl_set_loop_mode(mode)` — Set the loop mode between pattern and song.
+- `fl_set_playback_speed(speed)` — Set the playback speed multiplier.
+- `fl_get_mixer_track_count()` — Get the total number of mixer tracks available.
+- `fl_get_mixer_track_info(track)` — Get detailed information about a specific mixer track.
+- `fl_get_all_mixer_tracks(include_empty?)` — Get information about all mixer tracks.
+- `fl_set_track_volume(track, volume)` — Set the volume of a mixer track.
+- `fl_set_track_pan(track, pan)` — Set the pan position of a mixer track.
+- `fl_mute_track(track, muted?)` — Mute or unmute a mixer track.
+- `fl_solo_track(track, solo?, mode?)` — Solo or unsolo a mixer track.
+- `fl_arm_track(track)` — Toggle the recording arm state of a mixer track.
+- `fl_set_track_name(track, name)` — Set the name of a mixer track.
+- `fl_set_track_color(track, red, green, blue)` — Set the color of a mixer track.
+- `fl_set_stereo_separation(track, separation)` — Set the stereo separation of a mixer track.
+- `fl_get_channel_count(global_count?)` — Get the number of channels in the channel rack.
+- `fl_get_channel_info(index, use_global_index?)` — Get detailed information about a channel.
+- `fl_get_all_channels()` — Get information about all channels in the channel rack.
+- `fl_get_selected_channel()` — Get information about the currently selected channel.
+- `fl_select_channel(index, select?)` — Select or deselect a channel.
+- `fl_select_one_channel(index)` — Select only one channel, deselecting all others.
+- `fl_trigger_note(channel, note, velocity?, midi_channel?)` — Trigger a MIDI note on a channel (real-time, does NOT persist to pattern).
+- `fl_set_channel_volume(index, volume)` — Set the volume of a channel.
+- `fl_set_channel_pan(index, pan)` — Set the pan position of a channel.
+- `fl_mute_channel(index, muted?)` — Mute or unmute a channel.
+- `fl_solo_channel(index, solo?)` — Solo or unsolo a channel.
+- `fl_set_channel_name(index, name)` — Set the name of a channel.
+- `fl_set_channel_color(index, red, green, blue)` — Set the color of a channel.
+- `fl_route_channel_to_mixer(channel_index, mixer_track)` — Route a channel to a specific mixer track.
+- `fl_get_grid_bit(channel, position)` — Get whether a step is active in the step sequencer.
+- `fl_set_grid_bit(channel, position, value)` — Set a step in the step sequencer on or off.
+- `fl_get_step_sequence(channel, steps?)` — Get the step sequence pattern for a channel.
+- `fl_set_step_sequence(channel, pattern)` — Set a complete step sequence pattern for a channel.
+- `fl_is_plugin_valid(index, slot_index?, use_global_index?)` — Check if a plugin exists at the given location.
+- `fl_get_plugin_name(index, slot_index?, use_global_index?)` — Get the name of a plugin.
+- `fl_get_plugin_param_count(index, slot_index?, use_global_index?)` — Get the number of parameters a plugin has.
+- `fl_get_plugin_params(index, slot_index?, use_global_index?, max_params?)` — Get all parameters of a plugin with their current values.
+- `fl_get_plugin_param_value(param_index, plugin_index, slot_index?, use_global_index?)` — Get the value of a specific plugin parameter.
+- `fl_set_plugin_param_value(param_index, value, plugin_index, slot_index?, use_global_index?)` — Set the value of a plugin parameter.
+- `fl_get_preset_count(index, slot_index?, use_global_index?)` — Get the number of presets available for a plugin.
+- `fl_next_preset(index, slot_index?, use_global_index?)` — Switch to the next preset for a plugin.
+- `fl_prev_preset(index, slot_index?, use_global_index?)` — Switch to the previous preset for a plugin.
+- `fl_get_plugin_color(index, slot_index?, use_global_index?)` — Get the color of a plugin.
+- `fl_link_param_to_controller(plugin_index, param_index, controller, slot_index?)` — Link a parameter to an internal controller (automation clip etc.) in the background; FL must not be minimized.
+- `fl_unlink_param_from_controller(plugin_index, param_index, slot_index?)` — Remove a parameter's internal-controller link.
+- `fl_list_controller_links()` — List Browser > Current project > Remote control links.
+- `fl_get_plugin_load_status(operation_id)` — Inspect a load; only loaded confirms completion. Never retry an uncertain add.
+- `fl_list_available_plugins(query?, kind?)` — List exact catalog IDs of plugins already scanned in FL's Plugin Manager.
+- `fl_add_plugin(plugin, kind, mixer_track?, timeout?)` — Add and verify a scanned VST/VST3 instrument or mixer effect.
+- `fl_introspect_api()` — Read the FL controller's actual MIDI API modules, versions and constants.
+- `fl_get_project_state()` — Read live project metadata, transport and saved-state flag through MIDI only.
+- `fl_get_load_operations(limit?)` — List this MCP server session's plugin loads, including active IDs and progress.
+- `fl_cancel_plugin_load(operation_id?)` — Request cancellation of an active load; poll its final status afterward.
+- `fl_get_project_summary()` — Read current project metadata, displayed tempo and object counts.
+- `fl_check_environment(probe_fl?)` — Check Windows dependencies, controller install identity, MIDI and FL capabilities.
+- `fl_get_mixer_routing(source_track?, destination_track?, include_disabled?)` — Read Mixer routes and send levels, including sidechain-only links.
+- `fl_set_mixer_route(source_track, destination_track, enabled?, exclusive?)` — Enable/disable an internal Mixer route, preserving its existing send level.
+- `fl_set_mixer_send(source_track, destination_track, level?, exclusive?)` — Enable a post-fader send and set its normalized level from 0 to 1.
+- `fl_sidechain_mixer_track(source_track, destination_track, exclusive?)` — Create an enabled sidechain-only send with zero audible send level.
+- `fl_route_to_bus(source_tracks, bus_track, level?, exclusive?)` — Route one or more inserts to an existing Mixer bus track as one batch.
+- `fl_get_patterns(include_defaults?)` — Read patterns directly from FL. Pattern indices are one-based.
+- `fl_create_pattern(name, length_beats?, pattern_index?)` — Create/name an unused pattern slot and select it; never overwrite a used slot.
+- `fl_select_pattern(pattern_index)` — Select the exact existing pattern for subsequent note/step edits.
+- `fl_rename_pattern(pattern_index, name)` — Rename a pattern and verify its resulting name.
+- `fl_clone_pattern(pattern_index, name?, destination_index?)` — Clone pattern data into an unused destination; explicit cloning needs API 43+.
+- `fl_delete_pattern(pattern_index, expected_name, confirm?)` — Delete a pattern through FL's PATTERNS menu with an explicit identity guard.
+- `fl_insert_empty_pattern_before(pattern_index, expected_name)` — Insert an empty slot before a guarded existing pattern (native Insert one).
+- `fl_finish_empty_pattern_insert(pattern_index, expected_pid, expected_project_title)` — Recover only a verified blank Pattern N name form from native Insert one.
+- `fl_get_timing()` — Read FL display BPM plus quarter-note BPM, PPQ and bar length.
+- `fl_set_tempo(bpm)` — Set BPM from 10 to 522 to match FL's displayed tempo (Windows, API 38+).
+- `fl_set_time_signature(numerator, denominator?)` — Set global time signature (API 38+), with displayed-BPM verification.
+- `fl_get_playlist(start_track?, count?)` — Read Playlist tracks and timeline selection. Ordinary clips are not exposed by MIDI.
+- `fl_set_playlist_track(track, name?, muted?)` — Rename or mute a Playlist track; unrelated Mixer tracks are not changed.
+- `fl_get_visible_playlist_clips(snapshot_path?, expected_sha256?)` — Inspect visible live clips, or list clips from an explicitly supplied saved FLP.
+- `fl_get_playlist_clip(name, track, start_bar)` — Select one visible named clip and read its exact start/end PPQ ticks.
+- `fl_inspect_pattern_placement(pattern_index, expected_pattern, track, start_bar)` — Locate a target with native track/bar scrolling, no clip writing.
+- `fl_place_pattern_clip_exact(pattern_index, expected_pattern, track, start_bar, snapshot_path, expected_sha256, save_path, reference_paths?)` — Draw exactly once into a snapshot-proven empty target and save to a NEW FLP.
+- `fl_place_pattern_clip(pattern_index, track, start_bar?, allow_overlap?)` — Place a pattern at a whole-bar boundary and verify exact selection ticks.
+- `fl_place_audio_clip(source_channel, track, start_bar?, allow_overlap?)` — Place an existing Audio Clip channel (type 4), preserving its source file.
+- `fl_move_playlist_clip(name, source_track, source_bar, destination_track, destination_bar)` — Drag one visible clip to another visible whole-bar/track position and verify bounds.
+- `fl_delete_playlist_clip(name, track, start_bar, confirm?)` — Remove one visible clip occurrence, preserving the source Pattern/audio file.
+- `fl_clear_playlist_time_selection()` — Clear the timeline range through MIDI and verify that no selection remains.
+- `fl_list_plugin_preset_operations(limit?)` — List this server's FST load progress and IDs, without waiting for MIDI.
+- `fl_get_plugin_preset_status(operation_id)` — Observe an FST load; active runners publish local status without MIDI waits.
+- `fl_cancel_plugin_preset_load(operation_id)` — Request cancellation without waiting for the runner's MIDI transaction.
+- `fl_get_project_plugins(include_empty?)` — Inventory global instrument channels and all Mixer effect instances.
+- `fl_get_plugin_instance(kind, index, slot_index?, parameter_limit?)` — Read an explicit instance and its published parameter fingerprint.
+- `fl_set_effect_mix(mixer_track, slot_index, value, expected_plugin?)` — Set and verify a slot's host dry/wet mix, 0=dry and 1=full effect.
+- `fl_set_plugin_enabled(kind, index, enabled, slot_index?, expected_plugin?)` — Enable/disable one instrument or bypass one effect without deleting it.
+- `fl_delete_plugin(kind, index, expected_plugin, slot_index?, timeout?)` — Delete exactly the named instance; verify other slots/channels afterward.
+- `fl_list_plugin_presets(query?, plugin_name?)` — List native .fst files from FL's user preset folders, without loading them.
+- `fl_save_plugin_preset(path, kind, index, slot_index?, expected_plugin?, overwrite?, timeout?)` — Save complete native FST state to an explicit absolute destination.
+- `fl_load_plugin_preset(path, kind, index, slot_index?, replace_existing?, expected_plugin?, timeout?)` — Load complete FST into an explicit existing channel or effect slot.
+- `fl_replace_plugin(plugin, kind, index, expected_plugin, slot_index?, timeout?)` — Replace an explicitly named current instance with a scanned catalog entry.
+- `fl_move_effect(source_track, source_slot, destination_track, destination_slot, expected_plugin, allow_recreate?, timeout?)` — Move an effect to an explicit destination; same-track moves reorder natively.
+- `fl_copy_effect(source_track, source_slot, destination_track, destination_slot, expected_plugin, timeout?)` — Copy complete FST state into an empty effect slot while retaining the source.
+- `fl_cancel_unstarted_render(expected_pid, expected_project, expected_hwnd, staging_directory)` — Recover only this verified pending render dialog, never an active render.
+- `fl_inspect_render_state(expected_pid, expected_project)` — Inspect this FL project's render form without input or dismissal.
+- `fl_import_sample(path, channel_type?, channel_name?, mixer_track?, timeout?)` — Import an existing audio file into a NEW Sampler or Audio Clip channel.
+- `fl_save_current_project(expected_project, timeout?)` — Save the named project already open in Windows FL Studio.
+- `fl_save_project(path, overwrite?, timeout?)` — Save As to an explicit absolute .flp filename and verify the written FLP.
+- `fl_export_wav(path, render_scope?, overwrite?, timeout?, wav_format?)` — Render WAV, validate complete audio frames, and publish to an explicit path.
+- `fl_inspect_piano_bridge_state()` — Read only this bridge's queue identity and FL's Piano Roll script menus.
+- `fl_get_target_notes(pattern_index, channel_index, expected_pattern, expected_channel)` — Fresh full score with MIDI/caption target identity and callback score guard.
+- `fl_replace_target_notes(pattern_index, channel_index, expected_pattern, expected_channel, expected_notes_sha256, notes)` — Replace one identified score after a fresh read and compare-and-swap guard.
+- `fl_send_notes(notes, mode?, auto_trigger?)` — Add or replace notes in the FL Studio piano roll.
+- `fl_send_chord(midi_notes, time?, duration?, velocity?, auto_trigger?)` — Add a chord (multiple simultaneous notes) to the FL Studio piano roll.
+- `fl_delete_notes(notes, auto_trigger?)` — Delete specific notes from the FL Studio piano roll.
+- `fl_clear_piano_roll(auto_trigger?)` — Clear all notes from the FL Studio piano roll.
+- `fl_get_piano_roll_state()` — Get the current state of notes in the FL Studio piano roll.
+- `fl_clear_request_queue()` — Clear any pending note requests without executing them.
+- `fl_trigger_script()` — Manually trigger FL Studio to process pending note requests.
+- `fl_get_piano_roll_info()` — Get information about the Piano Roll integration status.
+- `fl_read_project_snapshot(path, expected_sha256, reference_paths?, include_notes?)` — Read complete saved Playlist, channel samples and pattern/channel notes.
+- `fl_get_organization_inventory()` — Read ordered channels, used patterns, active Playlist lanes, Mixer and routing.
+- `fl_apply_organization_plan(plan, dry_run?, timeout?)` — Preview or apply one guarded project organization plan.

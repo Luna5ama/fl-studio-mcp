@@ -75,8 +75,10 @@ for _module_name in (
     "mcp_system",
     "mcp_plugin_management",
     "mcp_arrangement",
+    "mcp_organize",
     "mcp_routing",
     "mcp_project_files",
+    "mcp_links",
 ):
     try:
         if _module_name in sys.modules:

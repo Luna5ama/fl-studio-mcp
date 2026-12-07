@@ -12,6 +12,9 @@ from ctypes import wintypes
 
 def _normalize(text: str) -> str:
     text = " ".join(text.replace("&", "").casefold().split())
+    # A glyph beside Open can merge with its first letter in Windows OCR.
+    if text in ("gpen in new channel", "0pen in new channel"):
+        return "open in new channel"
     # FL draws empty-slot labels in a faint italic font: Windows OCR can read
     # "Slot" as "510t" or "5(ot". Match that word only; keep the slot number exact.
     slot = re.fullmatch(r"[s5][l1i(][o0]t\s*(10|[1-9])", text)

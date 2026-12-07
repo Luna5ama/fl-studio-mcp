@@ -29,10 +29,13 @@ from fl_studio_mcp.tools import (
 )
 from fl_studio_mcp.tools.arrangement import register_arrangement_tools
 from fl_studio_mcp.tools.diagnostics import register_diagnostic_tools
+from fl_studio_mcp.tools.links import register_link_tools
+from fl_studio_mcp.tools.organize import register_organization_tools
 from fl_studio_mcp.tools.plugin_loading import register_plugin_loading_tools
 from fl_studio_mcp.tools.plugin_management import register_plugin_management_tools
 from fl_studio_mcp.tools.project_files import register_project_file_tools
 from fl_studio_mcp.tools.routing import register_routing_tools
+from fl_studio_mcp.tools.snapshot import register_snapshot_tools
 from fl_studio_mcp.utils.connection import get_connection, reset_connection
 
 # Create the MCP server
@@ -175,6 +178,9 @@ register_arrangement_tools(mcp)
 register_plugin_management_tools(mcp)
 register_project_file_tools(mcp)
 register_piano_roll_tools(mcp)
+register_snapshot_tools(mcp)
+register_link_tools(mcp)
+register_organization_tools(mcp)
 
 
 def main():

@@ -413,3 +413,20 @@ def test_fallback_counts_both_scales_toward_one_total_budget(setup, monkeypatch)
         native.read_display_tempo(connection, window)
     assert scales == [1]
     assert "system.getHint" not in connection.calls
+
+
+def test_api_tempo_does_not_open_windows_or_read_hover_hint(monkeypatch, setup):
+    window, connection, _, scans = setup
+    connection.timing.update(
+        quarter_bpm=80.0615, display_bpm=160.123, ui_to_quarter_ratio=2,
+    )
+    monkeypatch.setattr(native, "FLWindows", lambda: pytest.fail("MIDI path needs no window"))
+    assert native.read_display_tempo(connection) == {
+        "bpm": 160.123,
+        "quarter_bpm": 80.0615,
+        "tempo_unit": "displayed_bpm",
+        "ui_to_quarter_ratio": 2,
+        "verification": "midi_tempo_event_and_quarter_bpm",
+    }
+    assert connection.calls == ["arrangement.getTiming"]
+    assert not scans and not window.entered

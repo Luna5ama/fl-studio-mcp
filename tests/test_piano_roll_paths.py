@@ -1,8 +1,11 @@
 """Keep client and embedded Piano Roll mailboxes together after data relocation."""
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from fl_studio_mcp.tools import piano_roll
 
@@ -64,3 +67,62 @@ def test_uninstalled_embedded_script_keeps_legacy_documents_fallback(monkeypatch
     monkeypatch.setattr(piano_roll, "get_user_data_dir", lambda: user_data)
     directory = user_data / "Settings" / "Piano roll scripts"
     _assert_mailboxes(_embedded(monkeypatch), directory)
+
+
+@pytest.mark.parametrize("embedded_fails", [False, True])
+def test_queued_edit_waits_for_the_embedded_batch_result(monkeypatch, tmp_path, embedded_fails):
+    monkeypatch.setenv("FL_STUDIO_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(piano_roll, "_pending_script", None)
+    monkeypatch.setattr(piano_roll, "_SCRIPT_WAIT_TIMEOUT", 0)
+    embedded = _embedded(monkeypatch)
+    failure = {"status": "error", "message": "host write failed"}
+    added = {"status": "success", "notes_added": 1}
+    monkeypatch.setitem(
+        embedded, "add_notes_to_piano_roll", lambda request: failure if embedded_fails else added
+    )
+
+    def trigger():
+        embedded["apply"]()
+        return True
+
+    monkeypatch.setattr(piano_roll, "trigger_fl_studio", trigger)
+    piano_roll._write_request({"action": "add_notes", "notes": [{"midi": 60, "duration": 1}]})
+    if embedded_fails:
+        with pytest.raises(RuntimeError, match="host write failed"):
+            piano_roll._trigger_and_wait()
+        pending = json.loads(piano_roll._get_request_file().read_text())
+        reply = json.loads(piano_roll._get_response_file().read_text())
+        assert pending[0]["_mcp_batch_id"] == reply["batch_id"]
+        assert reply["requests_processed"] == 0
+    else:
+        piano_roll._trigger_and_wait()
+        assert json.loads(piano_roll._get_request_file().read_text()) == []
+
+
+def test_unrelated_piano_response_cannot_release_a_consumed_queue(monkeypatch, tmp_path):
+    monkeypatch.setenv("FL_STUDIO_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(piano_roll, "_pending_script", None)
+    monkeypatch.setattr(piano_roll, "_SCRIPT_WAIT_TIMEOUT", 0)
+    piano_roll._write_request({"action": "clear"})
+
+    def trigger():
+        piano_roll._get_request_file().write_text("[]")
+        piano_roll._get_response_file().write_text(json.dumps({
+            "status": "success", "requests_processed": 1, "batch_id": "unrelated",
+        }))
+        return True
+
+    monkeypatch.setattr(piano_roll, "trigger_fl_studio", trigger)
+    with pytest.raises(RuntimeError, match="completion is unverified"):
+        piano_roll._trigger_and_wait()
+
+
+def test_legacy_enqueue_preserves_guarded_request(monkeypatch, tmp_path):
+    monkeypatch.setenv("FL_STUDIO_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(piano_roll, "_pending_script", None)
+    path = piano_roll._get_request_file()
+    guarded = '{"protocol": 3, "request_id": "guarded"}'
+    path.write_text(guarded)
+    with pytest.raises(RuntimeError, match="preserved"):
+        piano_roll._write_request({"action": "clear"})
+    assert path.read_text() == guarded

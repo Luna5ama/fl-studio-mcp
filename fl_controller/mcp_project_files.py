@@ -55,6 +55,18 @@ def dispatch(action, params):
             "rack_focused": bool(ui.getFocused(midi.widChannelRack)),
             "popup_open": bool(ui.isInPopupMenu()),
         }
+    if action == "projectFiles.saveCurrent":
+        if (
+            transport.isPlaying()
+            or transport.isRecording()
+            or ui.isInPopupMenu()
+            or not general.safeToEdit()
+        ):
+            raise RuntimeError("FL Studio must be stopped and editable to save the current project")
+        if general.getChangedFlag() == 0:
+            return {"status": "already_saved"}
+        transport.globalTransport(midi.FPT_Save, 1, midi.PME_System | midi.PME_FromMIDI)
+        return {"status": "save_requested"}
     if action == "projectFiles.prepare":
         if hasattr(general, "safeToEdit") and not general.safeToEdit():
             raise RuntimeError("Close FL Studio modal dialogs before this file operation")

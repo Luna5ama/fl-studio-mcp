@@ -110,3 +110,19 @@ def test_unreadable_display_preflight_does_not_change_time_signature(monkeypatch
     assert not result["success"] and not conn.calls
     assert result["status"] == "failed" and not result["inspect_project_before_retry"]
     assert not conn.locked
+
+
+def test_public_time_signature_preserves_unverified_readback(monkeypatch):
+    conn = Connection({
+        "success": False,
+        "status": "unverified",
+        "error": "The tempo ratio does not match",
+        "ticks_per_bar": 288,
+    })
+    monkeypatch.setattr(arrangement, "get_connection", lambda: conn)
+    monkeypatch.setattr(arrangement, "_display_tempo", lambda connection: display(140, 70, 2))
+
+    result = arrangement._api("setTimeSignature", {"numerator": 3, "denominator": 4})
+    assert not result["success"] and result["status"] == "unverified"
+    assert result["ticks_per_bar"] == 288 and result["inspect_project_before_retry"]
+    assert conn.calls == [("arrangement.setTimeSignature", {"numerator": 3, "denominator": 4})]

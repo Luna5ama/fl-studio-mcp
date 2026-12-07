@@ -61,6 +61,28 @@ def inspect_flp(path: Path) -> dict:
     return {"format": "flp", "bytes": size, "header_channel_count": channel_count, "ppq": ppq}
 
 
+WAV_FORMATS = {
+    "pcm16": (16, 1, "16Bit int"),
+    "pcm24": (24, 1, "24Bit int"),
+    "float32": (32, 3, "32Bit float"),
+}
+
+
+def validate_wav_format(value):
+    if value is not None and (not isinstance(value, str) or value not in WAV_FORMATS):
+        raise ValueError("wav_format must be pcm16, pcm24, float32 or omitted")
+
+
+def verify_wav_format(details, requested):
+    if requested is None:
+        return
+    bits, tag, _ = WAV_FORMATS[requested]
+    if (details["bits_per_sample"] != bits or details["valid_bits_per_sample"] != bits
+            or details["sample_format_tag"] != tag
+            or details["audio_format"] != ("pcm" if tag == 1 else "float")):
+        raise RuntimeError("Native WAV header does not match requested " + requested)
+
+
 def inspect_wav(path: Path) -> dict:
     size = path.stat().st_size
     with path.open("rb") as stream:
@@ -84,18 +106,25 @@ def inspect_wav(path: Path) -> dict:
                 if len(raw) < 16:
                     raise ValueError("WAV format chunk is incomplete")
                 tag, channels, rate, byte_rate, alignment, bits = struct.unpack("<HHIIHH", raw[:16])
+                format_tag = tag
                 valid_bits = bits
                 if tag == 0xFFFE:
-                    if len(raw) < 40:
+                    if len(raw) < 40 or struct.unpack("<H", raw[16:18])[0] < 22:
                         raise ValueError("WAV extensible format chunk is incomplete")
                     valid_bits = struct.unpack("<H", raw[18:20])[0]
-                    tag = struct.unpack("<H", raw[24:26])[0]
+                    tag = struct.unpack("<I", raw[24:28])[0]
+                    if raw[28:40] != bytes.fromhex("00001000800000aa00389b71"):
+                        raise ValueError("Unsupported WAV extensible subtype GUID")
                 if tag not in (1, 3) or channels < 1 or rate < 1 or alignment < 1:
                     raise ValueError("Unsupported or invalid WAV sample format")
                 if bits not in (8, 16, 24, 32, 64) or alignment != channels * bits // 8:
                     raise ValueError("Invalid WAV sample alignment")
                 if byte_rate != rate * alignment:
                     raise ValueError("Invalid WAV byte rate")
+                if not 1 <= valid_bits <= bits or (tag == 3 and (
+                    bits not in (32, 64) or valid_bits != bits
+                )):
+                    raise ValueError("Invalid WAV valid bits or IEEE float container")
                 fmt = (tag, channels, rate, alignment, bits, valid_bits)
             elif kind == b"data":
                 data_bytes += length
@@ -109,6 +138,8 @@ def inspect_wav(path: Path) -> dict:
         "format": "wav",
         "bytes": size,
         "audio_format": "pcm" if fmt[0] == 1 else "float",
+        "format_tag": format_tag,
+        "sample_format_tag": fmt[0],
         "channels": fmt[1],
         "sample_rate": fmt[2],
         "bits_per_sample": fmt[4],
@@ -342,6 +373,45 @@ def _confirm_overwrite(windows, path, excluded, save_dialog=None):
     return True
 
 
+def save_current_project(conn, expected_project: str, timeout: float) -> dict:
+    if (not expected_project.casefold().endswith(".flp")
+            or Path(expected_project).name != expected_project
+            or any(value in expected_project for value in ('/', '\\', '\0', '\r', '\n'))):
+        raise ValueError("expected_project must be the current .flp basename")
+    with FLWindows(activate=False) as windows:
+        title = windows.text(windows.root)
+        if not title.startswith(expected_project + " - FL Studio"):
+            raise RuntimeError("FL project title does not match the expected project")
+        deadline = time.monotonic() + timeout
+        try:
+            reply = conn.send_command("projectFiles.saveCurrent", timeout=min(timeout, 4))
+            if not reply.get("success"):
+                raise RuntimeError(reply.get("error", "FL did not accept the current-project save"))
+            save_status = "already_saved" if reply.get("status") == "already_saved" else "saved"
+            while (remaining := deadline - time.monotonic()) > 0:
+                state = conn.send_command("projectFiles.status", timeout=min(remaining, 4))
+                if windows.text(windows.root) != title:
+                    raise RuntimeError("FL project title changed during save")
+                if (state.get("success") and state.get("changed") == 0
+                        and not state.get("popup_open")):
+                    return {
+                        "success": True,
+                        "status": save_status,
+                        "project_basename": expected_project,
+                        "project_changed": False,
+                        "verification": "matching_project_window_and_clean_project",
+                    }
+                time.sleep(0.05)
+            raise TimeoutError("FL Studio did not confirm a clean saved project")
+        except (OSError, RuntimeError) as exc:
+            return {
+                "success": False,
+                "status": "unknown",
+                "error": str(exc),
+                "inspect_project_before_retry": True,
+            }
+
+
 def save_project_file(path: Path, overwrite: bool, timeout: float) -> dict:
     started = time.monotonic()
     before = None
@@ -394,6 +464,77 @@ def _render_window(windows, existing, deadline):
     raise RuntimeError("FL Studio render options did not open")
 
 
+def inspect_render_state(expected_pid: int, expected_project: str) -> dict:
+    """Inspect only the render form owned by an explicitly identified FL instance."""
+    from fl_studio_mcp.utils.arrangement_windows import _scan
+
+    if not expected_project.endswith(".flp") or Path(expected_project).name != expected_project:
+        raise ValueError("expected_project must be the current .flp basename")
+    with FLWindows(activate=False) as windows:
+        if windows.process_id != expected_pid:
+            raise RuntimeError("FL process identity mismatch")
+        title = windows.text(windows.root)
+        if not title.startswith(expected_project + " - FL Studio"):
+            raise RuntimeError("FL project title does not match the expected project")
+        forms = windows.windows(class_name="TWAVRenderForm")
+        if len(forms) > 1:
+            raise RuntimeError("More than one render dialog is open")
+        records = []
+        for dialog in forms:
+            controls = [
+                {"hwnd": child, "class": windows.class_name(child),
+                 "text": windows.text(child), "rect": windows.rect(child)}
+                for child in windows.children(dialog)
+            ]
+            panels = windows.children(dialog, class_name="TVectorPanel", title="Project type")
+            start_visible, abort_visible = _render_buttons(windows, dialog, controls)
+            records.append({
+                "hwnd": dialog, "title": windows.text(dialog), "rect": windows.rect(dialog),
+                "controls": controls,
+                "start_visible": start_visible,
+                "abort_visible": abort_visible,
+                "project_type_records": _scan(windows, panels[0]) if len(panels) == 1 else [],
+            })
+        return {"success": True, "pid": expected_pid, "project_window_title": title,
+                "render_dialogs": records, "read_only": True}
+
+
+def cancel_unstarted_render(expected_pid, expected_project, expected_hwnd, staging_directory):
+    """Close only a witnessed, unstarted render form; never abort an active render."""
+    directory = Path(staging_directory).resolve(strict=True)
+    if not directory.is_dir() or not re.fullmatch(r"\.mcp-render-[0-9a-f]{32}", directory.name):
+        raise ValueError("Expected the specific private staging directory of this export")
+    evidence = inspect_render_state(expected_pid, expected_project)
+    forms = evidence["render_dialogs"]
+    if len(forms) != 1 or forms[0]["hwnd"] != expected_hwnd:
+        raise RuntimeError("The witnessed render dialog changed")
+    with FLWindows() as windows:
+        if windows.process_id != expected_pid:
+            raise RuntimeError("FL process identity mismatch")
+        for _ in range(2):
+            if windows.windows(class_name="TWAVRenderForm") != [expected_hwnd]:
+                raise RuntimeError("Render dialog identity changed before cancellation")
+            if "render.wav" not in windows.text(expected_hwnd):
+                raise RuntimeError("Render output caption does not match this staging filename")
+            if not _has_label(windows, expected_hwnd, "Start") or _has_label(
+                windows, expected_hwnd, "Abort"
+            ):
+                raise RuntimeError("Render is active or its idle state is uncertain; not closed")
+            if list(directory.iterdir()):
+                raise RuntimeError("Staged output exists; render may have started; not closed")
+            time.sleep(0.15)
+        # WM_CLOSE targets this verified owned form, not the main window or an Escape recipient.
+        windows.user.SendMessageW(expected_hwnd, 0x0010, 0, 0)
+        deadline = time.monotonic() + 3
+        while expected_hwnd in windows.windows() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if expected_hwnd in windows.windows():
+            raise RuntimeError("The identified idle render dialog did not close")
+    return {"success": True, "status": "cancelled_before_start", "pid": expected_pid,
+            "closed_hwnd": expected_hwnd, "evidence": evidence,
+            "staging_directory": str(directory)}
+
+
 def _label_controls(windows, dialog, label):
     return [
         hwnd
@@ -402,15 +543,30 @@ def _label_controls(windows, dialog, label):
     ]
 
 
-def _render_button_point(windows, dialog, label):
+def _render_button_words(windows, dialog):
     from fl_studio_mcp.utils.arrangement_windows import _scan
 
     left, top, right, bottom = windows.rect(dialog)
     records = _scan(windows, dialog, (left, max(top, bottom - 85), right, bottom))
+    return [word for record in records for word in record["words"]]
+
+
+def _render_buttons(windows, dialog, controls):
+    native = {control["text"].replace("&", "").strip().casefold() for control in controls}
+    labels = ("start", "abort")
+    if all(label in native for label in labels):
+        return True, True
+    try:
+        visible = [word["text"].casefold() for word in _render_button_words(windows, dialog)]
+    except RuntimeError:
+        visible = []
+    return tuple(label in native or visible.count(label) == 1 for label in labels)
+
+
+def _render_button_point(windows, dialog, label):
     words = [
         word
-        for record in records
-        for word in record["words"]
+        for word in _render_button_words(windows, dialog)
         if word["text"].casefold() == label.casefold()
     ]
     if len(words) != 1:
@@ -454,36 +610,67 @@ def _render_complete(windows, dialog):
     return not _has_label(windows, dialog, "Abort") and _has_label(windows, dialog, "Start")
 
 
-def _render_mode(windows, dialog):
+def _render_choice_once(windows, dialog, label, allowed):
     from fl_studio_mcp.utils.arrangement_windows import _scan
 
     panels = windows.children(dialog, class_name="TVectorPanel", title="Project type")
     if len(panels) != 1:
         raise RuntimeError("Cannot identify the render Project type panel")
+    words = [word for record in _scan(windows, panels[0]) for word in record["words"]]
     choices = []
-    for record in _scan(windows, panels[0]):
-        words = record["words"]
-        tokens = [word["text"].casefold().rstrip(":") for word in words]
-        if "mode" not in tokens:
-            continue
-        index = tokens.index("mode") + 1
-        if tokens[index : index + 1] == ["pattern"]:
-            mode, count = "Pattern", 1
-        elif tokens[index : index + 2] == ["full", "song"]:
-            mode, count = "Full song", 2
-        elif tokens[index : index + 2] == ["song", "selection"]:
-            mode, count = "Song selection", 2
-        else:
-            continue
-        value = words[index : index + count]
-        point = (
-            (value[0]["rect"][0] + value[-1]["rect"][2]) / 2,
-            (value[0]["rect"][1] + value[0]["rect"][3]) / 2,
+    labels = [w for w in words if w["text"].casefold().rstrip(":") == label.casefold()]
+    for anchor in labels:
+        x1, y1, x2, y2 = anchor["rect"]
+        row = sorted(
+            [w for w in words if 0 <= w["rect"][0] - x2 < 145
+             and abs((w["rect"][1] + w["rect"][3] - y1 - y2) / 2) < 8],
+            key=lambda word: word["rect"][0],
         )
-        choices.append((mode, point))
+        tokens = [word["text"].casefold() for word in row]
+        for value in allowed:
+            target = value.casefold().split()
+            if tokens[:len(target)] != target:
+                continue
+            matched = row[:len(target)]
+            choices.append((value, ((matched[0]["rect"][0] + matched[-1]["rect"][2]) / 2,
+                                     (matched[0]["rect"][1] + matched[0]["rect"][3]) / 2)))
     if len(choices) != 1:
-        raise RuntimeError("Cannot read the exact render Mode value")
+        raise RuntimeError("Cannot read the exact render " + label + " value")
     return choices[0]
+
+
+def _stable_render_choice(windows, dialog, label, allowed):
+    deadline = time.monotonic() + 4
+    previous = None
+    while True:
+        try:
+            actual = _render_choice_once(windows, dialog, label, allowed)
+            if previous == actual[0]:
+                return actual
+            previous = actual[0]
+        except RuntimeError:
+            previous = None
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Cannot stably read the exact render " + label + " value")
+        time.sleep(0.1)
+
+
+def _render_mode(windows, dialog):
+    return _stable_render_choice(
+        windows, dialog, "Mode", ("Pattern", "Full song", "Song selection")
+    )
+
+
+def _set_render_tail(windows, dialog):
+    allowed = ("Cut remainder", "Leave remainder", "Wrap remainder")
+    actual, point = _stable_render_choice(windows, dialog, "Tail", allowed)
+    if actual != "Leave remainder":
+        windows._check_point(dialog, point)
+        windows.click(point)
+        windows.choose_menu("Leave remainder")
+    if _stable_render_choice(windows, dialog, "Tail", allowed)[0] != "Leave remainder":
+        raise RuntimeError("FL Studio did not confirm Leave remainder")
+    return "Leave remainder"
 
 
 def _set_render_scope(windows, dialog, scope):
@@ -503,6 +690,62 @@ def _set_render_scope(windows, dialog, scope):
     return expected
 
 
+def _wav_format_once(windows, dialog):
+    from fl_studio_mcp.utils.arrangement_windows import _normal, _scan
+
+    panels = windows.children(dialog, class_name="TVectorPanel", title="Output format")
+    if len(panels) != 1:
+        raise RuntimeError("Expected one native render Output format panel")
+    records = _scan(windows, panels[0])
+    labels = [r for r in records if _normal(r["text"]) == "wavbitdepth"]
+    if len(labels) != 1:
+        raise RuntimeError("Cannot identify the WAV bit depth label uniquely")
+    x1, y1, x2, y2 = labels[0]["rect"]
+    words = sorted([
+        w for r in records for w in r["words"]
+        if 0 <= w["rect"][0] - x2 < 80
+        and abs((w["rect"][1] + w["rect"][3] - y1 - y2) / 2) < 8
+    ], key=lambda w: w["rect"][0])
+    text = _normal(" ".join(w["text"] for w in words))
+    # Actual FL26 caption OCR maps B to 3/8; preserve the numeric depth and
+    # int/float discriminator and accept ONLY these three explicit format labels.
+    matches = [key for key, (_, _, label) in WAV_FORMATS.items()
+               if text in {_normal(label), _normal(label).replace("bit", "3it"),
+                           _normal(label).replace("bit", "8it")}]
+    if len(matches) != 1 or not words:
+        raise RuntimeError("Cannot read the exact WAV format label: " + text)
+    return matches[0], ((words[0]["rect"][0] + words[-1]["rect"][2]) / 2,
+                        (words[0]["rect"][1] + words[0]["rect"][3]) / 2)
+
+
+def _stable_wav_format(windows, dialog):
+    previous = None
+    deadline = time.monotonic() + 4
+    while True:
+        try:
+            current = _wav_format_once(windows, dialog)
+            if previous == current[0]:
+                return current
+            previous = current[0]
+        except RuntimeError:
+            previous = None
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Cannot stably read the exact WAV format")
+        time.sleep(0.1)
+
+
+def _set_wav_format(windows, dialog, requested):
+    current, point = _stable_wav_format(windows, dialog)
+    if current != requested:
+        windows._check_point(dialog, point)
+        windows.click(point)
+        windows.choose_menu(WAV_FORMATS[requested][2])
+    actual, _ = _stable_wav_format(windows, dialog)
+    if actual != requested:
+        raise RuntimeError("FL did not confirm requested WAV format " + requested)
+    return actual
+
+
 def _publish_file(staged, destination, overwrite):
     # Both paths are on the same filesystem. The final path must never contain a
     # partial copy, including when a competing writer creates it during rendering.
@@ -515,16 +758,126 @@ def _publish_file(staged, destination, overwrite):
         staged.unlink()
 
 
-def render_wav_file(conn, path: Path, overwrite: bool, timeout: float, scope: str) -> dict:
+class RenderOperationError(RuntimeError):
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
+
+
+def restore_closed_render_format(conn, state, parent_directory):
+    """Restore only WAV depth after a completed render auto-closes its form.
+
+    Opens one new, private idle export form and never presses Start. The caller
+    must have independently verified the completed staged WAV before invoking.
+    """
+    restoration = {"attempted": True, "success": False, "additional_renders": 0}
+    state["wav_format_restoration"] = restoration
+    caps = conn.send_command("system.getCapabilities")
+    transport = conn.send_command("transport.getStatus")
+    if (not caps.get("success") or not caps.get("safe_to_edit") or caps.get("popup_open")
+            or not transport.get("success") or transport["is_playing"]
+            or transport["is_recording"]):
+        raise RuntimeError("Cannot restore export format while the host is not idle and editable")
+    # The export may auto-close while FL is returning focus to its main form.
+    # Establish host Playlist focus through the existing MIDI semantic action
+    # before requiring native foreground; do not activate a stale modal context.
+    restoration["stage"] = "host_playlist_focus"
+    with FLWindows(activate=False) as inspection:
+        if (inspection.process_id != state["pid"] or not inspection.text(
+            inspection.root
+        ).startswith(state["project_basename"] + " - FL Studio")
+                or inspection.windows(class_name="TWAVRenderForm")):
+            raise RuntimeError("Project/render identity changed before restoring format")
+    focused = conn.send_command("projectFiles.prepare", {"target": "playlist"})
+    if not focused.get("success"):
+        raise RuntimeError("Host refused Playlist focus for WAV format restoration")
+    _wait_focus(conn, "playlist", time.monotonic() + 3)
+    time.sleep(0.2)
+    restoration["stage"] = "native_playlist_foreground"
+    with FLWindows() as windows:
+        if (windows.process_id != state["pid"] or not windows.text(windows.root).startswith(
+            state["project_basename"] + " - FL Studio"
+        ) or windows.windows(class_name="TWAVRenderForm")):
+            raise RuntimeError("Project identity or render state changed before format restoration")
+        staging = Path(parent_directory) / (".mcp-render-" + uuid.uuid4().hex)
+        staging.mkdir()
+        restoration["staging_directory"] = str(staging)
+        restoration["stage"] = "open_idle_options"
+        existing = set(windows.windows())
+        windows.press("ctrl+r")
+        dialog = _file_dialog(windows, existing, time.monotonic() + 8)
+        _submit_filename(windows, dialog, staging / "render.wav", "Save")
+        options = _render_window(windows, existing | {dialog}, time.monotonic() + 10)
+        restoration["options_hwnd"] = options
+        if (not _has_label(windows, options, "Start")
+                or _has_label(windows, options, "Abort") or list(staging.iterdir())):
+            raise RuntimeError("Format restoration requires the witnessed unstarted render form")
+        current = _stable_wav_format(windows, options)[0]
+        if current != state["wav_format_requested"]:
+            raise RuntimeError("Current WAV setting changed outside this export")
+        actual = _set_wav_format(windows, options, state["wav_format_before"])
+    cancelled = cancel_unstarted_render(
+        state["pid"], state["project_basename"], options, str(staging)
+    )
+    restoration.update(success=True, actual=actual, idle_form_cancelled=cancelled["success"],
+                       strategy="one_verified_idle_form_without_render", stage="complete")
+    return restoration
+
+
+def render_wav_file(
+    conn, path: Path, overwrite: bool, timeout: float, scope: str, wav_format=None,
+) -> dict:
+    validate_wav_format(wav_format)
+    state = {"render_started_or_attempted": False}
+    try:
+        if wav_format is None:
+            return _render_wav_file(conn, path, overwrite, timeout, scope, state)
+        return _render_wav_file(conn, path, overwrite, timeout, scope, state, wav_format)
+    except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+        recovery = {"status": "not_attempted", "success": False}
+        if state.get("options_hwnd") and not state["render_started_or_attempted"]:
+            if ("wav_format_before" in state
+                    and state["wav_format_before"] != state["wav_format_requested"]):
+                restoration = state["wav_format_restoration"]
+                restoration["attempted"] = True
+                try:
+                    with FLWindows() as windows:
+                        hwnd = state["options_hwnd"]
+                        if (windows.process_id != state["pid"]
+                                or not windows.text(windows.root).startswith(
+                                    state["project_basename"] + " - FL Studio"
+                                ) or windows.windows(class_name="TWAVRenderForm") != [hwnd]
+                                or not _has_label(windows, hwnd, "Start")
+                                or _has_label(windows, hwnd, "Abort")
+                                or list(Path(state["staging_directory"]).iterdir())):
+                            raise RuntimeError("WAV format restoration requires known idle render")
+                        actual = _set_wav_format(windows, hwnd, state["wav_format_before"])
+                        restoration.update(success=True, actual=actual)
+                except (OSError, ValueError, RuntimeError) as restore_error:
+                    restoration.update(success=False, error=str(restore_error))
+            try:
+                recovery = cancel_unstarted_render(
+                    state["pid"], state["project_basename"], state["options_hwnd"],
+                    state["staging_directory"],
+                )
+            except (OSError, ValueError, RuntimeError) as recovery_error:
+                recovery["error"] = str(recovery_error)
+        state["recovery"] = recovery
+        raise RenderOperationError(str(exc), state) from exc
+
+
+def _render_wav_file(conn, path, overwrite, timeout, scope, state, wav_format=None):
     started = time.monotonic()
+    restore_format = False
+    reopen_for_format_restore = False
     staging = path.parent / (".mcp-render-" + uuid.uuid4().hex)
     staging.mkdir()
+    state["staging_directory"] = str(staging)
     staged = staging / "render.wav"
     with FLWindows() as windows:
-        if scope == "full_song":
-            from fl_studio_mcp.utils.arrangement_windows import clear_time_selection
-
-            clear_time_selection(conn, windows=windows)
+        state["pid"] = windows.process_id
+        state["project_basename"] = windows.text(windows.root).split(" - FL Studio")[0]
+        # Explicit render Mode chooses Full song without changing the Playlist selection.
         existing = set(windows.windows())
         windows.press("ctrl+r")
         dialog = _file_dialog(windows, existing, min(started + timeout, time.monotonic() + 8))
@@ -532,7 +885,22 @@ def render_wav_file(conn, path: Path, overwrite: bool, timeout: float, scope: st
         options = _render_window(
             windows, existing | {dialog}, min(started + timeout, time.monotonic() + 10)
         )
+        state["options_hwnd"] = options
         render_mode = _set_render_scope(windows, options, scope)
+        render_tail = _set_render_tail(windows, options)
+        if wav_format is not None:
+            before_format = _stable_wav_format(windows, options)[0]
+            restore_format = before_format != wav_format
+            state["wav_format_before"] = before_format
+            state["wav_format_requested"] = wav_format
+            state["wav_format_restoration"] = {"attempted": False, "success": not restore_format}
+            if restore_format:
+                _set_wav_format(windows, options, wav_format)
+            else:
+                state["wav_format_restoration"].update(
+                    actual=before_format, strategy="already_requested_format"
+                )
+        state["render_started_or_attempted"] = True
         _click_label(windows, options, "Start")
         details = _stable_file(
             staged,
@@ -541,7 +909,27 @@ def render_wav_file(conn, path: Path, overwrite: bool, timeout: float, scope: st
             complete=lambda: _render_complete(windows, options),
         )
         if options in windows.windows():
-            windows.press("esc")
+            if not _render_complete(windows, options):
+                raise RuntimeError("Render form is not terminal; refusing to close it")
+            if restore_format:
+                state["wav_format_restoration"]["attempted"] = True
+                _set_wav_format(windows, options, state["wav_format_before"])
+                state["wav_format_restoration"].update(
+                    success=True, actual=state["wav_format_before"]
+                )
+            windows.user.SendMessageW(options, 0x0010, 0, 0)
+            deadline = time.monotonic() + 3
+            while options in windows.windows() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if options in windows.windows():
+                raise RuntimeError("Verified terminal render form did not close")
+        elif restore_format:
+            reopen_for_format_restore = True
+    verify_wav_format(details, wav_format)
+    # Release the completed render's native context before starting another
+    # semantic file-dialog operation. Never nest the two foreground controllers.
+    if reopen_for_format_restore:
+        restore_closed_render_format(conn, state, path.parent)
     _publish_file(staged, path, overwrite)
     published = inspect_wav(path)
     if published != details:
@@ -551,6 +939,7 @@ def render_wav_file(conn, path: Path, overwrite: bool, timeout: float, scope: st
         status="rendered",
         render_scope=scope,
         render_mode=render_mode,
+        render_tail=render_tail,
         staging_directory=str(staging),
         overwrite=overwrite,
         notes=[
@@ -558,6 +947,11 @@ def render_wav_file(conn, path: Path, overwrite: bool, timeout: float, scope: st
             "Additional selected formats or split stems remain inside staging.",
         ],
     )
+    if wav_format is not None:
+        details.update(wav_format_requested=wav_format,
+                       wav_format_label=WAV_FORMATS[wav_format][2],
+                       wav_format_before=state["wav_format_before"],
+                       wav_format_restoration=state["wav_format_restoration"])
     return details
 
 

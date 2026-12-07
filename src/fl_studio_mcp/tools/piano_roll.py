@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -61,7 +62,11 @@ def _await_pending_script(allow_failed: bool = False) -> None:
     while True:
         try:
             result = json.loads(_pending_script['response'].read_text())
-            if isinstance(result, dict) and result.get('status') == 'error':
+            if (not isinstance(result, dict) or result.get("protocol") == 3
+                    or result.get("batch_id", _pending_script["batch_id"])
+                    != _pending_script["batch_id"]):
+                result = {}
+            if result.get('status') == 'error':
                 if allow_failed:
                     _pending_script = None
                     return
@@ -70,7 +75,7 @@ def _await_pending_script(allow_failed: bool = False) -> None:
                     'Inspect the project and use fl_clear_request_queue before retrying. '
                     + str(result.get('message', ''))
                 )
-            if (isinstance(result, dict) and result.get('status') == 'success'
+            if (result.get('status') == 'success'
                     and result.get('requests_processed') == _pending_script['count']
                     and json.loads(_pending_script['request'].read_text()) == []):
                 _pending_script = None
@@ -86,21 +91,49 @@ def _await_pending_script(allow_failed: bool = False) -> None:
         time.sleep(.05)
 
 
-def _trigger_and_wait() -> bool:
+def _trigger_and_wait() -> None:
     """Verify consumption of this queue instead of relying on the hotkey delay."""
     global _pending_script
     _await_pending_script()
     request_file = _get_request_file()
-    requests = json.loads(request_file.read_text()) if request_file.exists() else []
-    count = len(requests) if isinstance(requests, list) else int(bool(requests))
-    if count:
-        response_file = _get_response_file()
-        response_file.unlink(missing_ok=True)
-        _pending_script = {'request': request_file, 'response': response_file, 'count': count}
-    success = trigger_fl_studio()
-    if success:
-        _await_pending_script()
-    return success
+    requests = _read_queue(request_file) or [{"action": "refresh"}]
+    batch_id = uuid.uuid4().hex
+    requests[0]["_mcp_batch_id"] = batch_id
+    response_file = _get_response_file()
+    response_file.unlink(missing_ok=True)
+    _write_queue(request_file, requests)
+    _pending_script = {
+        "request": request_file, "response": response_file,
+        "count": len(requests), "batch_id": batch_id,
+    }
+    # A failed send can still have reached FL before the focus guard reported failure.
+    trigger_fl_studio()
+    _await_pending_script()
+
+
+def _read_queue(path: Path) -> list:
+    if not path.exists():
+        return []
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Cannot read the preserved Piano Roll request queue") from exc
+    if content == {}:
+        return []
+    if isinstance(content, dict) and content.get("protocol") != 3 and content.get("action"):
+        return [content]
+    if isinstance(content, list) and all(isinstance(item, dict) for item in content):
+        return content
+    raise RuntimeError("Piano Roll queue contains an invalid or guarded request and was preserved")
+
+
+def _write_queue(path: Path, requests: list) -> None:
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(requests, indent=2), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _write_request(request: dict | list) -> None:
@@ -110,18 +143,7 @@ def _write_request(request: dict | list) -> None:
         _await_pending_script()
         request_file = _get_request_file()
 
-        # Read existing requests if any
-        existing = []
-        if request_file.exists():
-            try:
-                with open(request_file) as f:
-                    data = json.load(f)
-                    if isinstance(data, list):
-                        existing = data
-                    elif isinstance(data, dict):
-                        existing = [data]
-            except (json.JSONDecodeError, IOError):
-                existing = []
+        existing = _read_queue(request_file)
 
         # Append new request(s)
         if isinstance(request, list):
@@ -129,9 +151,7 @@ def _write_request(request: dict | list) -> None:
         else:
             existing.append(request)
 
-        # Write back
-        with open(request_file, "w") as f:
-            json.dump(existing, f, indent=2)
+        _write_queue(request_file, existing)
 
 
 def _clear_request_file() -> None:
@@ -173,11 +193,10 @@ def _get_trigger_info(auto_trigger: bool) -> str:
     if not trigger.is_supported:
         return f" Auto-trigger not supported on {trigger.platform}. Press the trigger key manually."
     try:
-        if _trigger_and_wait():
-            return " FL Studio processed the queued requests."
+        _trigger_and_wait()
     except RuntimeError as exc:
         return f" Warning: {exc}"
-    return f" Warning: Could not trigger FL Studio. Press {trigger.keystroke} manually."
+    return " FL Studio processed the queued requests."
 
 
 def _queue_request(request: dict | list, auto_trigger: bool) -> str:
@@ -188,6 +207,76 @@ def _queue_request(request: dict | list, auto_trigger: bool) -> str:
 
 
 def register_piano_roll_tools(mcp: FastMCP) -> None:
+    @mcp.tool()
+    def fl_inspect_piano_bridge_state() -> dict:
+        """Read only this bridge's queue identity and FL's Piano Roll script menus."""
+        from fl_studio_mcp.utils.arrangement_windows import _scan
+        from fl_studio_mcp.utils.target_notes import _piano_forms
+        from fl_studio_mcp.utils.windows_ui import FLWindows
+
+        with _mailbox_lock:
+            with FLWindows(activate=False) as windows:
+                queue = _get_request_file()
+                request = json.loads(queue.read_text()) if queue.exists() else []
+                return {"success": True, "pid": windows.process_id,
+                        "project_window_title": windows.text(windows.root),
+                        "queue": request,
+                        "piano_forms": [{"hwnd": h, "title": windows.text(h)}
+                                        for h in _piano_forms(windows)],
+                        "script_menus": [{"hwnd": h, "records": _scan(windows, h)}
+                                         for h in windows.windows(
+                                             class_name="TQuickPopupMenuWindow")]}
+
+    @mcp.tool()
+    def fl_get_target_notes(
+        pattern_index: int, channel_index: int, expected_pattern: str, expected_channel: str
+    ) -> dict:
+        """Fresh full score with MIDI/caption target identity and callback score guard.
+
+        Opens only the identified Piano Roll and runs the exact ComposeWithLLM
+        script by name, not an unverified last-script shortcut. Requires upgraded
+        installed bridge. Returns native integer ticks and full note properties,
+        plus notes_sha256 for guarded replacement. Target selectors are restored;
+        note selection is cleared. Never reads the old cached state file.
+        FL26 Piano Roll Python lacks MIDI modules: target identity is observed via
+        MIDI and the unique owned caption before/after, with a PID/request/epoch
+        receipt checked inside the callback. Requires exclusive foreground ownership.
+        """
+        from fl_studio_mcp.utils.connection import get_connection
+        from fl_studio_mcp.utils.target_notes import target_notes
+
+        connection = get_connection()
+        with connection.transaction():
+            return target_notes(connection, {
+                "pattern_index": pattern_index, "pattern_name": expected_pattern,
+                "channel_index": channel_index, "channel_name": expected_channel,
+            })
+
+    @mcp.tool()
+    def fl_replace_target_notes(
+        pattern_index: int, channel_index: int, expected_pattern: str, expected_channel: str,
+        expected_notes_sha256: str, notes: list[dict],
+    ) -> dict:
+        """Replace one identified score after a fresh read and compare-and-swap guard.
+
+        notes use native properties: number (MIDI), time/length (integer ticks),
+        velocity/pan (0..1), and optional properties returned by fl_get_target_notes.
+        All other pattern/channel scores remain outside the operation. The host
+        callback checks the target receipt/PID/MIDI epoch/expiry and score hash
+        before deletion, validates all detached notes first, and restores originals
+        if adding fails. MIDI/caption target checks require one exclusive operator;
+        this is not an independent pattern/channel getter inside Piano Roll Python.
+        """
+        from fl_studio_mcp.utils.connection import get_connection
+        from fl_studio_mcp.utils.target_notes import target_notes
+
+        connection = get_connection()
+        with connection.transaction():
+            return target_notes(connection, {
+                "pattern_index": pattern_index, "pattern_name": expected_pattern,
+                "channel_index": channel_index, "channel_name": expected_channel,
+            }, notes, expected_notes_sha256)
+
     """Register piano roll tools with the MCP server."""
 
     @mcp.tool()
@@ -388,14 +477,11 @@ def register_piano_roll_tools(mcp: FastMCP) -> None:
 
         with _mailbox_lock:
             try:
-                success = _trigger_and_wait()
+                _trigger_and_wait()
             except RuntimeError as exc:
                 return f"Script completion unverified: {exc}"
 
-        if success:
-            return "FL Studio triggered successfully. Notes should now appear in the piano roll."
-        else:
-            return f"Failed to trigger FL Studio. Try pressing {trigger.keystroke} manually."
+        return "FL Studio confirmed the Piano Roll script completed."
 
     @mcp.tool()
     def fl_get_piano_roll_info() -> dict:

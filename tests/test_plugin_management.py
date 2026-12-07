@@ -1291,6 +1291,32 @@ def test_controller_browser_preparation_reports_actual_focus_and_refuses_popup(
     assert host.actions == []
 
 
+def test_plugin_browser_seeds_an_unselected_tree_without_ocr(monkeypatch):
+    actions = []
+    source = {
+        "success": True, "focused": True, "form_id": 4, "browser_form_id": 4,
+        "popup_open": False, "node_caption": "", "node_type": -1, "root_navigation": True,
+    }
+
+    class Connection:
+        def send_command(self, action, params):
+            actions.append(action)
+            return dict(source)
+
+    def post(windows):
+        actions.append("owned_home_message")
+        source.update(node_caption="Current project", node_type=-101)
+
+    monkeypatch.setattr(native, "_post_browser_home", post)
+    native.prepare_plugin_browser(object(), Connection())
+    assert actions[:4] == [
+        "pluginManagement.prepareBrowser", "pluginManagement.rewindBrowserRoot",
+        "pluginManagement.getBrowserState", "owned_home_message",
+    ]
+    assert actions.count("owned_home_message") == 1
+    assert actions[-1] == "pluginManagement.getBrowserState"
+
+
 @pytest.mark.parametrize(
     "case", ["playlist", "popup", "changed_before_shortcut", "foreground_changed"]
 )

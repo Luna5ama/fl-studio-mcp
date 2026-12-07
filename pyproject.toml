@@ -33,6 +33,7 @@ dependencies = [
     "winrt-Windows.Graphics.Imaging>=3; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=3; sys_platform == 'win32'",
     "winrt-Windows.Globalization>=3; sys_platform == 'win32'",
+    "flpkit==0.8.1 ; python_full_version >= '3.11'",
 ]
 
 [project.optional-dependencies]

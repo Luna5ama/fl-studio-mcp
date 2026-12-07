@@ -11,6 +11,7 @@ import struct
 import time
 import unicodedata
 import uuid
+from ctypes import wintypes
 from pathlib import Path
 
 from fl_studio_mcp.utils.runtime_operations import preset_operations
@@ -606,29 +607,89 @@ def _drag_to_target(windows, conn, target, preset_name, operation_id):
     )
 
 
+def _browser_focused(state):
+    return (
+        state.get("focused") is True
+        and not state.get("popup_open", True)
+        and state.get("form_id") == state.get("browser_form_id") == 4
+    )
+
+
+def _browser_at_root(state):
+    return (state.get("node_caption", "").casefold() == "current project"
+            and state.get("node_type") == -101)
+
+
+def _post_browser_home(windows):
+    trees = windows.children(class_name="TDataBrowserTree")
+    if not trees:
+        return  # Browser refresh can briefly hide the tree.
+    if len(trees) != 1 or windows._pid(trees[0]) != windows.process_id:
+        raise RuntimeError("Cannot identify the focused FL Browser tree")
+    post = windows.user.PostMessageW
+    post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    post.restype = wintypes.BOOL
+    # VK_HOME with its extended scan code. Target the owned tree without moving
+    # foreground or sending a system-wide keystroke.
+    for message, flags in ((0x100, 0), (0x101, 0xC0000000)):
+        if not post(trees[0], message, 0x24, 0x01470001 | flags):
+            raise RuntimeError("Cannot send Home to the FL Browser tree")
+
+
+def prepare_plugin_browser(windows, conn):
+    """Set the Browser to the ALL root before starting scanned-plugin navigation."""
+    action = "pluginManagement.prepareBrowser"
+    state = conn.send_command(action, {})
+    if not state.get("success"):
+        if state.get("error") == f"Unknown action: {action}":
+            return  # The standalone loader still works with older controllers.
+        raise RuntimeError(state.get("error", "FL Browser preparation failed"))
+    if state.get("root_navigation"):
+        _establish_browser_root(windows, conn, 3)
+
+
+def _establish_browser_root(windows, conn, timeout, *, after_refresh=False):
+    deadline = time.monotonic() + timeout
+    state = call(conn, "rewindBrowserRoot", {})
+    if _browser_focused(state) and _browser_at_root(state) and not after_refresh:
+        return
+    stable_since = None
+    while time.monotonic() < deadline:
+        state = call(conn, "getBrowserState", {})
+        if not _browser_focused(state):
+            stable_since = None
+        elif _browser_at_root(state):
+            now = time.monotonic()
+            if stable_since is None:
+                stable_since = now
+            elif now - stable_since >= 0.25:
+                return
+        else:
+            stable_since = None
+            _post_browser_home(windows)
+        time.sleep(0.08)
+    raise RuntimeError("FL did not confirm Current project at the top of its Browser")
+
+
 def _refresh_browser(windows, conn, timeout=3):
     """Reread structure only while FL explicitly confirms Browser keyboard focus."""
-    call(conn, "prepareBrowser", {})
+    prepared = call(conn, "prepareBrowser", {})
     deadline = time.monotonic() + timeout
-
-    def focused(state):
-        return (
-            state.get("focused") is True
-            and not state.get("popup_open", True)
-            and state.get("form_id") == state.get("browser_form_id") == 4
-        )
 
     while time.monotonic() < deadline:
         state = call(conn, "getBrowserState", {})
-        if focused(state):
+        if _browser_focused(state):
             windows.require_foreground()
             # Ctrl+R is context dependent (Playlist uses it for export). Recheck
             # FL's actual focused form immediately before sending the shortcut.
-            if not focused(call(conn, "getBrowserState", {})):
+            if not _browser_focused(call(conn, "getBrowserState", {})):
                 raise RuntimeError("Browser focus changed; Ctrl+R was not sent")
             windows.press("ctrl+r")
-            if not focused(call(conn, "getBrowserState", {})):
+            if not _browser_focused(call(conn, "getBrowserState", {})):
                 raise RuntimeError("Browser focus changed after rereading its structure")
+            if prepared.get("root_navigation"):
+                _establish_browser_root(windows, conn, timeout, after_refresh=True)
+                return
             # Reread is asynchronous: even a nonempty caption here may belong to
             # the old tree and disappear later. Always seed the visible root.
             # Reread structure clears FL26's selected node (caption='', type=-1).
@@ -646,14 +707,14 @@ def _refresh_browser(windows, conn, timeout=3):
                 time.sleep(0.05)
             else:
                 raise RuntimeError("Keep one Browser tree visible after refreshing its structure")
-            if not focused(call(conn, "getBrowserState", {})):
+            if not _browser_focused(call(conn, "getBrowserState", {})):
                 raise RuntimeError("Browser focus changed before selecting its visible root")
             windows.click_text(trees[0], "Current project")
             selection_deadline = time.monotonic() + timeout
             stable = 0
             while time.monotonic() < selection_deadline:
                 selected = call(conn, "getBrowserState", {})
-                if not focused(selected):
+                if not _browser_focused(selected):
                     raise RuntimeError("Browser focus changed while confirming its root selection")
                 if selected.get("node_caption", "").casefold() == "current project":
                     stable += 1

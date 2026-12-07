@@ -191,6 +191,35 @@ def _move_browser(direction):
     raise RuntimeError("Browser focus changed repeatedly during preset loading")
 
 
+def _browser_state():
+    return {
+        "focused": bool(ui.getFocused(midi.widBrowser)),
+        "form_id": ui.getFocusedFormID(),
+        "browser_form_id": midi.widBrowser,
+        "popup_open": bool(ui.isInPopupMenu()),
+        "node_caption": ui.getFocusedNodeCaption(),
+        "node_type": ui.getFocusedNodeFileType(),
+        "root_navigation": True,
+    }
+
+
+def _rewind_browser_root():
+    state = _browser_state()
+    for _ in range(4):
+        caption, file_type = state["node_caption"], state["node_type"]
+        if (not state["focused"] or state["form_id"] != midi.widBrowser
+                or state["popup_open"] or not caption
+                or (caption.casefold() == "current project" and file_type == -101)):
+            break
+        if file_type <= -100:
+            ui.toggleBrowserNode(0)
+        ui.navigateBrowser(midi.FPT_Up, 0)
+        state = _browser_state()
+        if (state["node_caption"], state["node_type"]) == (caption, file_type):
+            break
+    return state
+
+
 def _preset_steps(parts):
     state = _operation
     ui.setBrowserAutoHide(0)
@@ -480,6 +509,8 @@ def dispatch(action, params):
         return {"status": "loading", "drop_acknowledged": True}
     if is_busy() and command not in ("trackSlots", "snapshot", "assertTarget"):
         raise RuntimeError("A preset load is active; wait for its status before another action")
+    if command == "rewindBrowserRoot":
+        return _rewind_browser_root()
     if command in ("prepareBrowser", "getBrowserState"):
         if command == "prepareBrowser":
             if ui.isInPopupMenu():
@@ -487,14 +518,7 @@ def dispatch(action, params):
             ui.showWindow(midi.widBrowser)
             ui.setFocused(midi.widBrowser)
             ui.navigateBrowserTabs(0)
-        return {
-            "focused": bool(ui.getFocused(midi.widBrowser)),
-            "form_id": ui.getFocusedFormID(),
-            "browser_form_id": midi.widBrowser,
-            "popup_open": bool(ui.isInPopupMenu()),
-            "node_caption": ui.getFocusedNodeCaption(),
-            "node_type": ui.getFocusedNodeFileType(),
-        }
+        return _browser_state()
     if command == "inventory":
         include_empty = bool(params.get("include_empty", False))
         instruments = [

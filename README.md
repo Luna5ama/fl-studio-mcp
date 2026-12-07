@@ -81,6 +81,7 @@ https://github.com/user-attachments/assets/c2b1a5e7-1640-41fa-82bc-18ca7cbae9e8
 - Verify the resulting channel or effect slot asynchronously
 - List plugin parameters
 - Get/set parameter values
+- Link a parameter to an internal controller such as an automation clip, or unlink it
 - Navigate presets (next/previous)
 - Query plugin info and inventory the project
 - Enable/bypass, replace, delete, copy, or move explicitly identified instances
@@ -94,6 +95,11 @@ https://github.com/user-attachments/assets/c2b1a5e7-1640-41fa-82bc-18ca7cbae9e8
 - **Clear all notes** from the piano roll
 - **Read piano roll state** to see all existing notes
 - Auto-triggering via keystroke (Cmd+Opt+Y on macOS, Ctrl+Alt+Y on Windows)
+
+### Project Organization
+
+- Read one inventory of channels, used patterns, Playlist tracks, Mixer inserts, plugin slots, colors, sends, and channel→Mixer targets, with stable ids bound to a revision
+- Reorder, rename, and recolor all four categories in one guarded call, with a dry-run preview, per-step readback, and a stop on the first deviation
 
 ### Patterns and Playlist
 
@@ -116,6 +122,19 @@ https://github.com/user-attachments/assets/c2b1a5e7-1640-41fa-82bc-18ca7cbae9e8
 
 ## Limitations
 
+**Structured API first.** On FL Studio 2026 (MIDI API 45) the server prefers in-process
+controller calls, which need no foreground window, screenshots, or mouse/keyboard input:
+tempo and time signature, timing and project summaries, clearing the Playlist time
+selection, saving the current project (`fl_save_current_project`), pattern reordering
+(`patterns.movePattern`), Mixer insert reordering (`ui.moveJog`), and all renames/recolors
+in organization plans. Saved Playlist clips can be read from the `.flp` file
+(`fl_get_visible_playlist_clips` with `snapshot_path`). The API has no entry point for
+Channel Rack row moves, Playlist track moves, ordinary Playlist clip edits, pattern
+deletion/insertion, Save As to a new path, WAV export, sample import, or named Piano Roll
+script runs, so those still use native input below. `docs/structured-api-matrix.md`
+records each operation's mechanism and live evidence; `fl_introspect_api` dumps the
+controller's actual API surface.
+
 **Windows native operations.** Plugin loading and lifecycle operations, native FST files,
 Playlist clip edits, sample import, project saving, and WAV rendering require Windows
 10/11, an English FL Studio UI, Windows English OCR, and a connected controller.
@@ -127,7 +146,11 @@ retain their existing macOS path; the new Windows UI workflows have no macOS imp
 
 **Plugin targets and state.** `fl_add_plugin` uses already scanned Browser entries:
 instruments open in a new channel; effects go to an empty slot on the requested Mixer
-track. Keep Browser search clear, the Browser readable, and the Mixer inspector visible.
+track. Browser navigation first returns to the ALL tab root through the MIDI API (also
+from an expanded Backup list), then locates entries by node caption; activating
+"Open in new channel" and dragging an effect into its slot still need native input,
+because `ui.selectBrowserMenuItem` did not execute that menu item on API 45. Keep Browser
+search clear, the Browser readable, and the Mixer inspector visible.
 Plugin loading requires MIDI API 34+. Installation and scanning remain manual.
 Existing instances can be replaced with
 `fl_replace_plugin` or explicitly authorized FST loading. Refresh inventory and supply
@@ -158,14 +181,17 @@ API 45 host, 16 native steps equal 4 quarter-note beats.
 **Tempo units.** Public `bpm` values and `fl_set_tempo` inputs use the BPM displayed in
 FL's toolbar. `quarter_bpm` reports the independent MIDI API reading;
 `ui_to_quarter_ratio` relates the two. For example, a displayed 140 BPM in 6/8 read
-back as `quarter_bpm: 70` and ratio 2. The getter checks a visible toolbar value and
-its native Tempo hint; unreadable or obstructed controls and foreground loss cause
-an explicit failure. The complete displayed-BPM read/write cycle is recorded in
+back as `quarter_bpm: 70` and ratio 2. On MIDI API 45 the getter reads the displayed
+tempo from FL's tempo event through MIDI, without the toolbar. Older controllers fall
+back to the visible toolbar value and its native Tempo hint; there, unreadable or
+obstructed controls and foreground loss cause an explicit failure. The complete displayed-BPM read/write cycle is recorded in
 the validation record.
 
-**Project files.** Saving requires an explicit absolute `.flp` filename and changes the
-current project filename; no pathless save claims knowledge of the current disk path.
-Existing outputs require `overwrite=True`. Import creates a new channel and returns its
+**Project files.** `fl_save_project` (Save As) requires an explicit absolute `.flp`
+filename and changes the current project filename; existing outputs require
+`overwrite=True`. `fl_save_current_project` saves an already-named project to FL's own
+path in-process: pass the current `.flp` basename, which is checked against the main
+window; the call waits for the clean flag and does not report the disk path. Import creates a new channel and returns its
 actual index/name/type/route; an uncertain failure can leave that channel behind. A source
 stem equal to an empty channel name (`Sampler` or `Audio Clip`) must be renamed so a label
 change can prove loading. Import verification cannot independently read a plugin's private
@@ -176,8 +202,10 @@ output parent, so additional selected formats or split stems cannot overwrite si
 user files. Only the exact verified primary WAV is published. If FL produces no primary
 WAV, the tool reports failure and keeps staging for inspection. Actual sample rate,
 bit depth, channels, and frame count come from the WAV header; global Audio Settings are
-not changed to force a sample rate. `full_song` clears the Playlist time selection and
-reports before/after bounds; it does not restore that selection. Song/Pattern mode is
+not changed to force a sample rate. `full_song` explicitly verifies Full song in the
+render options without clearing the Playlist selection. Mode and Tail readings must
+stabilize; Tail is set to Leave remainder. Selection preservation is reported and
+checked. Song/Pattern mode is
 restored on success and failure, with the restoration result reported. Playback remains
 stopped. Standard RIFF/WAVE is supported; RF64/Wave64 outputs are not accepted.
 
@@ -367,6 +395,17 @@ Replace `/path/to/fl-studio-mcp` with your local clone path. If you try this wit
 
 ## Usage
 
+For clients that do not expose this server's namespace, the repository includes
+an official Python MCP stdio client. From this checkout with its dependencies
+installed, run `.venv\Scripts\python.exe scripts\mcp_client.py --list` or
+`--tool fl_connection_status`. Use `--requests requests.json` for a serial JSON
+array of `{"tool":"fl_get_project_state","arguments":{}}` requests; the helper
+stops on reported failures and excludes concurrent helper invocations. Other
+clients must still remain disconnected while it owns FL. This launches the
+existing server, not a second implementation. `fl_get_project_state` reads live
+MIDI metadata, transport and saved-state flags without desktop input; displayed
+toolbar BPM remains available separately through `fl_get_project_summary`.
+
 ### Running the Server Manually
 
 ```bash
@@ -384,6 +423,11 @@ fl-studio-mcp
 3. The first time, manually run the script: **Tools > Scripting > ComposeWithLLM**
 4. After that, the MCP tools will auto-trigger the script
 
+The trigger is still a native shortcut (MIDI API 45 has no entry point to run a named
+Piano Roll script). After reinstalling `ComposeWithLLM.pyscript`, each trigger waits for
+a receipt carrying its batch id; a partial failure is reported and the batch stays queued
+for inspection instead of being cleared.
+
 ---
 
 ## Available Tools
@@ -396,6 +440,8 @@ fl-studio-mcp
 | `fl_connection_status` | Get connection status and available MIDI outputs |
 | `fl_check_environment` | Check dependencies, installed controller, MIDI handshake, and feature capabilities |
 | `fl_get_project_summary` | Read current project metadata, tempo, and object counts |
+| `fl_get_project_state` | Read live MIDI metadata, transport and saved-state flags without desktop input |
+| `fl_introspect_api` | Read the controller's actual MIDI API version, module members, and relevant constants |
 | `fl_get_load_operations` | List plugin-load operations from this server session |
 | `fl_cancel_plugin_load` | Request cancellation; issued activations are not rolled back |
 
@@ -468,6 +514,16 @@ fl-studio-mcp
 | `fl_next_preset` | Next preset |
 | `fl_prev_preset` | Previous preset |
 | `fl_get_plugin_color` | Get plugin color |
+| `fl_link_param_to_controller` | Link a parameter to an internal controller (e.g. an automation clip) |
+| `fl_unlink_param_from_controller` | Remove a parameter's internal-controller link |
+| `fl_list_controller_links` | List Browser > Current project > Remote control links |
+
+FL's API cannot create controller links. The link tools find the parameter through the
+structured Browser API (Current project > Generators/Effects), move FL's own menu
+highlight with `ui.down()`, and drive the Remote control settings dialog with background
+window messages and `PrintWindow` captures. They never move the mouse or bring FL to the
+front, but FL must not be minimized. Each menu row is OCR-checked before activation and
+the result is read back from the Browser's Remote control list.
 
 ### Plugin Instances and FST Presets
 
@@ -501,6 +557,23 @@ fl-studio-mcp
 Routes preserve other sends unless `exclusive=True` is explicit. Feedback loops are
 rejected. Sidechain routing does not select a plugin's internal sidechain detector.
 
+### Project Organization
+
+| Tool | Description |
+|------|-------------|
+| `fl_get_organization_inventory` | Read channels, used patterns, Playlist tracks, Mixer inserts, slots, colors, routes, and a `revision` with row ids |
+| `fl_apply_organization_plan` | Preview (`dry_run=True`, default) or apply `order` and `edits` (name/color) per category in one verified call |
+
+Build the plan from a fresh inventory: each of `channels`, `patterns`, `playlist`, and
+`mixer` takes `order` (a permutation of the listed ids among their current slots) and
+`edits` (`id -> {name, color}`). Consecutive moves of one item run as one range action and
+are verified once; Mixer moves also check that sends, channel targets, and plugin slots
+followed the insert. Patterns and Mixer inserts move in-process. Channel Rack rows
+(Alt+↑/↓) and Playlist tracks (Shift+wheel on the located header) still use native
+input, so keep the mouse and keyboard untouched while a plan runs. On a 224-step live
+test the native input occupied about 5 s of a 48 s run. After any failure, read a fresh
+inventory before building the next plan.
+
 ### Patterns, Timing, and Playlist
 
 | Tool | Description |
@@ -511,26 +584,43 @@ rejected. Sidechain routing does not select a plugin's internal sidechain detect
 | `fl_rename_pattern` | Rename a pattern with readback |
 | `fl_clone_pattern` | Clone pattern data into an unused destination |
 | `fl_delete_pattern` | Delete a source pattern and affected occurrences with identity guard and confirmation |
+| `fl_insert_empty_pattern_before` | Insert an empty slot and verify shifted pattern identities |
+| `fl_finish_empty_pattern_insert` | Recover only the verified blank naming form from that insertion |
 | `fl_get_timing` | Read displayed BPM, independent quarter-note BPM, PPQ, and global bar length |
 | `fl_set_tempo` | Set the BPM shown by FL Studio and verify display/API readback |
 | `fl_set_time_signature` | Set global time signature; denominator readback is unavailable |
 | `fl_get_playlist` | Read Playlist track metadata and timeline selection |
 | `fl_set_playlist_track` | Rename or mute a Playlist track |
-| `fl_get_visible_playlist_clips` | Inspect readable visible labels and approximate bar positions |
+| `fl_get_visible_playlist_clips` | Inspect readable visible labels, or pass `snapshot_path` + `expected_sha256` to list every clip of a saved `.flp` with exact ticks, offline |
 | `fl_get_playlist_clip` | Select one named visible clip and read exact PPQ bounds |
 | `fl_place_pattern_clip` | Place a pattern at a whole-bar boundary |
+| `fl_inspect_pattern_placement` | Locate a guarded pattern/track/bar with stable native scrolling; no clip write |
+| `fl_place_pattern_clip_exact` | Draw once without Picker list lookup and verify a new saved snapshot's exact clip diff |
 | `fl_place_audio_clip` | Place an existing Audio Clip channel at a whole-bar boundary |
 | `fl_move_playlist_clip` | Move a visible clip by whole bars/tracks |
 | `fl_delete_playlist_clip` | Remove one visible occurrence while retaining its source |
-| `fl_clear_playlist_time_selection` | Clear the time range with native ruler action and MIDI readback |
+| `fl_clear_playlist_time_selection` | Clear the time range through `arrangement.selectionClear` with MIDI readback |
 
 ### Sample Import and Project Files
 
 | Tool | Description |
 |------|-------------|
 | `fl_import_sample` | Create a Sampler or Audio Clip channel from an existing absolute audio path |
+| `fl_save_current_project` | Save the already-named open project in-process (`FPT_Save`), without focusing FL; verifies the name and clean flag |
 | `fl_save_project` | Save As to an explicit absolute `.flp` path; overwrite is opt-in |
 | `fl_export_wav` | Render full song, current time selection, or active pattern and verify actual WAV output |
+| `fl_inspect_render_state` | Inspect an exact expected FL PID/project's render options without input |
+| `fl_cancel_unstarted_render` | Close only a witnessed idle render form with an empty private staging directory |
+| `fl_read_project_snapshot` | Read hashed clean FL26 snapshot sample paths, all Playlist clips and pattern/channel notes |
+
+`fl_export_wav(..., wav_format="pcm24")` explicitly selects native 24-bit PCM;
+`"pcm16"` and `"float32"` are also supported. Omit `wav_format` to preserve
+the current FL export format. Explicit selection is verified from its WAV label
+before Start and from the actual RIFF tag/container/valid bits before publication.
+The previous WAV format is restored after completion, including FL's auto-close
+case using one verified idle export dialog without another render. Sample rate
+and audio device settings are untouched. An unknown result must be inspected;
+never rerender automatically while staged audio or a restore dialog may exist.
 
 ### Piano Roll
 
@@ -540,10 +630,32 @@ rejected. Sidechain routing does not select a plugin's internal sidechain detect
 | `fl_send_chord` | Add a chord (multiple notes at same time) |
 | `fl_delete_notes` | Delete specific notes |
 | `fl_clear_piano_roll` | Clear all notes |
-| `fl_get_piano_roll_state` | Read current piano roll notes |
+| `fl_get_piano_roll_state` | Read the last cached Piano Roll export; freshness/target are not guaranteed |
+| `fl_get_target_notes` | Request fresh notes for an explicit pattern/channel with identity guards |
+| `fl_replace_target_notes` | Replace one score using the fresh notes hash as a compare-and-swap guard |
 | `fl_trigger_script` | Manually trigger the FL Studio script |
 | `fl_get_piano_roll_info` | Get piano roll system info |
 | `fl_clear_request_queue` | Cancel pending queued changes |
+
+Snapshot reading requires Python 3.11+ and pinned `flpkit`. It never calls binary
+writers: supply a saved `.flp` path and SHA256, keep the current project clean,
+and match all live channel names plus the native project basename. This guards a
+supplied snapshot, not an independent host absolute-path getter. Private plugin
+sample references, clip cut/fade data and individual clip flags remain outside
+the snapshot adapter's coverage. Explicit `reference_paths` checks every decoded
+reference clip against live channel/Playlist-track mute.
+
+Fresh target notes require the updated installed ComposeWithLLM bridge. The server
+focuses an explicit target, checks its owned Piano Roll caption, and chooses that
+exact script from Tools. It does not trust the last-script hotkey. The callback
+checks request ID/expiry and the prior score hash before a replacement. FL26's
+Piano Roll interpreter cannot import MIDI modules: the server checks live MIDI
+identities and the unique native caption before/after, and the callback checks a
+PID/request/latest-MIDI-epoch receipt in its own sandbox directory. This requires
+one exclusive operator; it is not an independent atomic target getter in the
+Piano Roll callback. Targets and parameter validation fail closed. These tools
+clear note selection and restore pattern/channel selectors. Inspect any uncertain
+response before retrying; never trigger a preserved queue blindly.
 
 ---
 
@@ -577,6 +689,7 @@ rejected. Sidechain routing does not select a plugin's internal sidechain detect
 
 ```text
 "List the parameters of the plugin on channel 0 and set the filter cutoff to 50%"
+"Link the FilterCtl Cutoff of every Chords Sylenth layer to the 'Band 1 Frequency' automation clip"
 ```
 
 ### Adding a VST instrument or effect

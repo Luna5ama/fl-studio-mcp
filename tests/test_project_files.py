@@ -133,18 +133,22 @@ def controller(monkeypatch):
     )
     for name, module in {
         "channels": channels,
-        "general": types.SimpleNamespace(getChangedFlag=lambda: state.changed),
+        "general": types.SimpleNamespace(
+            getChangedFlag=lambda: state.changed, safeToEdit=lambda: True
+        ),
         "midi": types.SimpleNamespace(
             widPlaylist=2,
             widChannelRack=1,
             FPT_Menu=90,
             FPT_ItemMenu=91,
+            FPT_Save=92,
             PME_System=1,
             PME_FromMIDI=32,
         ),
         "mixer": types.SimpleNamespace(trackCount=lambda: 6),
         "transport": types.SimpleNamespace(
             isPlaying=lambda: False,
+            isRecording=lambda: False,
             stop=lambda: state.calls.append("stop"),
             globalTransport=lambda *args: state.calls.append(args),
         ),
@@ -173,6 +177,52 @@ def test_file_shortcuts_are_prepared_in_playlist_context(controller):
     assert state.focused == 2
     assert state.calls == ["stop", ("show", 2)]
     assert module.dispatch("routing.get", {}) is None
+
+
+def test_controller_only_submits_save_for_a_dirty_project(controller):
+    module, state = controller
+    assert module.dispatch("projectFiles.saveCurrent", {})["status"] == "save_requested"
+    assert state.calls == [(92, 1, 33)]
+    state.changed = 0
+    assert module.dispatch("projectFiles.saveCurrent", {})["status"] == "already_saved"
+    assert state.calls == [(92, 1, 33)]
+
+
+def test_save_current_does_not_activate_and_waits_for_clean_project(monkeypatch):
+    activations = []
+    calls = []
+    statuses = iter([1, 0])
+
+    class Windows:
+        root = 1
+
+        def __init__(self, activate=True):
+            activations.append(activate)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def text(self, handle):
+            return "Demo.flp - FL Studio 2026"
+
+    class Connection:
+        def send_command(self, action, *, timeout):
+            calls.append(action)
+            if action == "projectFiles.saveCurrent":
+                return {"success": True, "status": "save_requested"}
+            return {"success": True, "changed": next(statuses), "popup_open": False}
+
+    monkeypatch.setattr(native, "FLWindows", Windows)
+    with pytest.raises(RuntimeError, match="expected project"):
+        native.save_current_project(Connection(), "Other.flp", 1)
+    assert calls == []
+    result = native.save_current_project(Connection(), "Demo.flp", 1)
+    assert result["status"] == "saved" and result["project_changed"] is False
+    assert activations == [False, False]
+    assert calls == ["projectFiles.saveCurrent", "projectFiles.status", "projectFiles.status"]
 
 
 def test_import_requires_exactly_one_new_correct_type_and_sample_label(controller):
@@ -323,6 +373,16 @@ def test_invalid_export_timeout_is_rejected_before_host_mutation(registered, tmp
     assert actions == []
 
 
+@pytest.mark.parametrize("wav_format", [24, True, "pcm32", "24bit"])
+def test_invalid_export_format_is_rejected_before_host_mutation(
+    registered, tmp_path, wav_format
+):
+    functions, actions = registered
+    result = functions["fl_export_wav"](str(tmp_path / "render.wav"), wav_format=wav_format)
+    assert not result["success"] and result["status"] == "rejected"
+    assert actions == []
+
+
 def test_import_refuses_ambiguous_existing_channel_identity(controller):
     module, state = controller
     state.names[:] = ["Sampler", "Sampler"]
@@ -448,6 +508,10 @@ def test_render_stages_extra_formats_away_from_user_siblings(monkeypatch, tmp_pa
 
     class Windows:
         root = 1
+        process_id = 123
+
+        def text(self, hwnd):
+            return "test.flp - FL Studio"
 
         def __enter__(self):
             return self
@@ -471,6 +535,7 @@ def test_render_stages_extra_formats_away_from_user_siblings(monkeypatch, tmp_pa
     monkeypatch.setattr(native, "_submit_filename", submit)
     monkeypatch.setattr(native, "_render_window", lambda *args: 3)
     monkeypatch.setattr(native, "_set_render_scope", lambda *args: None)
+    monkeypatch.setattr(native, "_set_render_tail", lambda *args: "Leave remainder")
     monkeypatch.setattr(native, "_click_label", lambda *args: None)
     monkeypatch.setattr(native, "_render_complete", lambda *args: True)
     result = native.render_wav_file(None, target, False, 5, "pattern")
@@ -478,6 +543,90 @@ def test_render_stages_extra_formats_away_from_user_siblings(monkeypatch, tmp_pa
     assert sibling.read_bytes() == b"preserve"
     assert (Path(result["staging_directory"]) / "render.mp3").read_bytes() == b"extra format"
     assert not (Path(result["staging_directory"]) / "render.wav").exists()
+
+
+@pytest.mark.parametrize("render_started", [False, True])
+def test_failed_render_only_recovers_before_start(monkeypatch, tmp_path, render_started):
+    recovered = []
+
+    def fail(conn, path, overwrite, timeout, scope, state):
+        state.update(pid=123, project_basename="test.flp", options_hwnd=77,
+                     staging_directory=str(tmp_path), render_started_or_attempted=render_started)
+        raise RuntimeError("Mode unavailable")
+
+    monkeypatch.setattr(native, "_render_wav_file", fail)
+    monkeypatch.setattr(native, "cancel_unstarted_render", lambda *args: (
+        recovered.append(args) or {"success": True, "status": "cancelled_before_start"}
+    ))
+    with pytest.raises(native.RenderOperationError) as error:
+        native.render_wav_file(None, tmp_path / "test.wav", False, 10, "full_song")
+    assert bool(recovered) is not render_started
+    assert error.value.details["render_started_or_attempted"] is render_started
+
+
+@pytest.mark.parametrize("reason", ["active", "staged_file", "different_pid"])
+def test_idle_render_recovery_refuses_unsafe_or_changed_state(monkeypatch, tmp_path, reason):
+    directory = tmp_path / (".mcp-render-" + "0" * 32)
+    directory.mkdir()
+    if reason == "staged_file":
+        (directory / "render.wav").write_bytes(b"partial")
+    monkeypatch.setattr(native, "inspect_render_state", lambda *args: {
+        "render_dialogs": [{"hwnd": 77}]
+    })
+
+    class Windows:
+        process_id = 124 if reason == "different_pid" else 123
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def windows(self, **kwargs):
+            return [77]
+
+        def text(self, hwnd):
+            return "Rendering to render.wav"
+
+    monkeypatch.setattr(native, "FLWindows", Windows)
+    monkeypatch.setattr(native, "_has_label", lambda w, h, text: (
+        text == "Start" or reason == "active"
+    ))
+    with pytest.raises(RuntimeError):
+        native.cancel_unstarted_render(123, "test.flp", 77, str(directory))
+
+
+def test_render_state_uses_one_capture_for_both_button_labels(monkeypatch):
+    captures = []
+
+    def words(windows, dialog):
+        captures.append(dialog)
+        return [{"text": "Abort"}]
+
+    monkeypatch.setattr(native, "_render_button_words", words)
+    assert native._render_buttons(object(), 72, [{"text": "&Other"}]) == (False, True)
+    assert captures == [72]
+
+
+def test_render_mode_matches_values_split_across_ocr_records(monkeypatch):
+    from fl_studio_mcp.utils import arrangement_windows
+
+    class Windows:
+        def children(self, *args, **kwargs):
+            return [2]
+
+    records = [
+        {"words": [{"text": "Mode", "rect": (10, 10, 40, 25)}]},
+        {"words": [{"text": "Full", "rect": (50, 10, 75, 25)},
+                   {"text": "song", "rect": (80, 10, 110, 25)}]},
+        {"words": [{"text": "Tail", "rect": (180, 10, 210, 25)}]},
+        {"words": [{"text": "Cut", "rect": (220, 10, 240, 25)},
+                   {"text": "remainder", "rect": (245, 10, 310, 25)}]},
+    ]
+    scans = iter([[], *([records] * 2)])
+    monkeypatch.setattr(arrangement_windows, "_scan", lambda *args: next(scans))
+    assert native._render_mode(Windows(), 1) == ("Full song", (80, 17.5))
 
 
 def test_same_name_empty_sampler_is_distinguished_by_event_identity(controller):

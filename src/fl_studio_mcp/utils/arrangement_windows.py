@@ -767,12 +767,19 @@ def _selection_cycle(window, hwnd, clip, neutral_point):
     }
 
 
-def _select(window, connection, clip, expected_start=None, expected_end=None, witness_out=None):
+def _select(
+    window, connection, clip, expected_start=None, expected_end=None, *, witness_out=None, grid=None
+):
     window.press("ctrl+d")
     # Clear stale time bounds and prove the clip changes selection reversibly
     # before Ctrl+Enter, which otherwise selects the entire zoomed viewport.
     cleared = clear_time_selection(connection, window)
-    witness = _selection_cycle(window, _playlist(window), clip, cleared["ruler_point"])
+    neutral = cleared["ruler_point"]
+    if neutral is None:
+        if grid is None:
+            raise RuntimeError("Clip selection requires a calibrated ruler for its pixel witness")
+        neutral = _ruler_point(grid)
+    witness = _selection_cycle(window, _playlist(window), clip, neutral)
     window.press("ctrl+enter")
     result = _command(connection, "arrangement.getSelection")
     start, end = result["start_ticks"], result["end_ticks"]
@@ -852,7 +859,9 @@ def inspect_clip(connection, name, track, bar):
         _reset_clip_selection(window, connection)
         hwnd, grid, clips, records = _view(window, connection, prepared)
         clip = _target_clip(window, hwnd, grid, clips, name, track, bar)
-        bounds = _select(window, connection, clip, (bar - 1) * prepared["timing"]["ticks_per_bar"])
+        bounds = _select(
+            window, connection, clip, (bar - 1) * prepared["timing"]["ticks_per_bar"], grid=grid
+        )
         return {
             "success": True,
             "name": name,
@@ -864,17 +873,34 @@ def inspect_clip(connection, name, track, bar):
 
 
 def clear_time_selection(connection, windows=None):
-    """Double-click the identified ruler, then confirm selection has no extent."""
+    """Clear through the MIDI API, with a ruler fallback on older controllers."""
+    result = connection.send_command("arrangement.clearSelection", {}, timeout=5.0)
+    if result.get("success"):
+        return result
+    error = result.get("error")
+    unsupported = (
+        result.get("supported") is False
+        or error == "Error executing command: Unknown arrangement action: clearSelection"
+    )
+    if not unsupported:
+        raise RuntimeError(error or "FL Studio did not verify the cleared selection")
     if windows is None:
         with FLWindows() as window:
-            return clear_time_selection(connection, window)
+            return _clear_time_selection_windows(connection, window)
+    return _clear_time_selection_windows(connection, windows)
+
+
+def _ruler_point(grid):
+    return grid.x(grid.first_visible_bar()) + 8, grid.ruler_y
+
+
+def _clear_time_selection_windows(connection, windows):
     _command(connection, "arrangement.preparePlaylist", {"scroll": False})
     hwnd = _playlist(windows)
     records = _scan(windows, hwnd)
     grid = _calibrate(records, [], _scan_bounds(windows.rect(hwnd)), require_tracks=False)
     grid = _native_canvas_boundary(windows, hwnd, grid, records)
-    visible_bar = grid.first_visible_bar()
-    point = (grid.x(visible_bar) + 8, grid.ruler_y)
+    point = _ruler_point(grid)
     windows.click(point, count=2)
     result = _command(connection, "arrangement.getSelection")
     if result["end_ticks"] > result["start_ticks"] >= 0:
@@ -1017,7 +1043,9 @@ def place_clip(
             expected_end = (bar - 1) * ticks_per_bar + source["length_beats"] * prepared["timing"][
                 "ppq"
             ]
-        bounds = _select(window, connection, clip, (bar - 1) * ticks_per_bar, expected_end)
+        bounds = _select(
+            window, connection, clip, (bar - 1) * ticks_per_bar, expected_end, grid=grid
+        )
         return {
             "success": True,
             "status": "placed",
@@ -1142,7 +1170,8 @@ def move_clip(connection, name, source_track, source_bar, destination_track, des
         )
         witness = {}
         before = _select(
-            window, connection, clip, (source_bar - 1) * ticks_per_bar, witness_out=witness
+            window, connection, clip, (source_bar - 1) * ticks_per_bar,
+            witness_out=witness, grid=grid,
         )
         _assert_selected_source(window, hwnd, witness)
         _drag_clip(window, hwnd, start, end)
@@ -1155,7 +1184,9 @@ def move_clip(connection, name, source_track, source_bar, destination_track, des
         target = _target_clip(window, hwnd, grid, clips, name, destination_track, destination_bar)
         expected_start = (destination_bar - 1) * ticks_per_bar
         duration = before["end_ticks"] - before["start_ticks"]
-        after = _select(window, connection, target, expected_start, expected_start + duration)
+        after = _select(
+            window, connection, target, expected_start, expected_start + duration, grid=grid
+        )
         if (source_track, source_bar) != (destination_track, destination_bar) and _matches(
             clips, grid, name, source_track, source_bar
         ):
@@ -1190,6 +1221,7 @@ def delete_clip(connection, name, track, bar, confirm):
             clip,
             (bar - 1) * prepared["timing"]["ticks_per_bar"],
             witness_out=witness,
+            grid=grid,
         )
         # Preserve the freshly witnessed selected state until target right-click.
         _assert_selected_source(window, hwnd, witness)
@@ -1305,3 +1337,83 @@ def delete_pattern(connection, pattern_index, expected_name, confirm):
     )
     result.update(index=pattern_index, expected_name=expected_name)
     return result
+
+
+def insert_empty_pattern_before(connection, pattern_index, expected_name):
+    """Native Insert one with exact source and post-insertion index guards."""
+    if type(pattern_index) is not int or pattern_index < 1:
+        raise ValueError("pattern_index must be a positive integer")
+    before = _command(connection, "arrangement.getPatterns")
+    target = next((p for p in before["patterns"] if p["index"] == pattern_index), None)
+    if target is None or target["name"] != expected_name or target["is_default"]:
+        raise ValueError("Pattern identity changed; read patterns before inserting")
+    selected = _command(connection, "arrangement.selectPattern", {"index": pattern_index})
+    if selected["pattern"]["name"] != expected_name:
+        raise RuntimeError("Insertion target selection did not match")
+    with FLWindows() as window:
+        left, top, right, _ = window.rect(window.root)
+        records = _scan(window, window.root, (left, top, min(right, left + 1100), top + 100))
+        words = [w for r in records for w in r["words"] if _normal(w["text"]) == "patterns"]
+        if len(words) != 1:
+            raise RuntimeError("Cannot read the main PATTERNS menu uniquely")
+        rect = words[0]["rect"]
+        window.click(((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2))
+        window.choose_menu("Insert one")
+        finish_empty_pattern_insert(
+            connection, pattern_index, window.process_id, window.text(window.root)
+        )
+    after = _command(connection, "arrangement.getPatterns")
+    inserted = _command(connection, "arrangement.getPattern", {"index": pattern_index})["pattern"]
+    if not inserted["is_default"]:
+        raise RuntimeError("Inserted slot is not empty; inspect before retrying")
+    actual = {p["index"]: p for p in after["patterns"]}
+    for old in before["patterns"]:
+        if old["is_default"]:
+            continue
+        new_index = old["index"] + (old["index"] >= pattern_index)
+        name = old["name"]
+        if name == "Pattern " + str(old["index"]):
+            name = "Pattern " + str(new_index)
+        new = actual.get(new_index, {})
+        if any(new.get(k) != v for k, v in {
+            "name": name, "length_steps": old["length_steps"], "color": old["color"],
+        }.items()):
+            raise RuntimeError("Pattern shift verification failed; do not retry insertion")
+    return {"success": True, "status": "inserted", "empty_pattern_index": pattern_index,
+            "verification": "empty_slot_and_all_modified_pattern_identities_shifted",
+            "patterns": after["patterns"]}
+
+
+def finish_empty_pattern_insert(connection, pattern_index, expected_pid, expected_project_title):
+    """Close only the blank naming form generated by native Insert one."""
+    if type(pattern_index) is not int or pattern_index < 1:
+        raise ValueError("pattern_index must be a positive integer")
+    transport = _command(connection, "transport.getStatus")
+    target = _command(connection, "arrangement.getPattern", {"index": pattern_index})["pattern"]
+    if (transport["is_playing"] or transport["is_recording"]
+            or not target["is_default"] or not target["active"]):
+        raise RuntimeError("Cannot finish insertion during transport or on a nonempty pattern")
+    with FLWindows(activate=False) as window:
+        if window.process_id != expected_pid or window.text(window.root) != expected_project_title:
+            raise RuntimeError("Insertion project identity changed")
+        forms = [h for h in window.windows() if h != window.root
+                 and window.class_name(h) != "TApplication"]
+        if len(forms) != 1:
+            raise RuntimeError("Expected only the empty pattern naming form")
+        form = forms[0]
+        if (window.class_name(form) != "TNameEditForm"
+                or window.text(form) != "Pattern " + str(pattern_index) + " name"):
+            raise RuntimeError("Unexpected insertion dialog")
+        edits = window.children(form, class_name="TQuickEdit")
+        if len(edits) != 1 or window.text(edits[0]) != "":
+            raise RuntimeError("Pattern naming field is not empty; preserve user input")
+        window.user.SendMessageW(form, 0x0010, 0, 0)
+        deadline = time.monotonic() + 2
+        while form in window.windows() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if form in window.windows():
+            raise RuntimeError("Known naming form did not close; do not retry blindly")
+    capabilities = _command(connection, "system.getCapabilities")
+    if not capabilities["safe_to_edit"] or capabilities["popup_open"]:
+        raise RuntimeError("Naming form closed but host is not ready; inspect before retrying")
+    return {"success": True, "status": "empty_insert_naming_closed", "safe_to_edit": True}
