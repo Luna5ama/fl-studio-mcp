@@ -76,6 +76,16 @@ def test_partial_playlist_permutation_and_metadata_follow_identity(inventory):
     assert inventory["playlist"][0]["name"] == "Drums"
 
 
+def test_unnamed_pattern_default_name_follows_its_new_index(inventory):
+    inventory["patterns"][2]["name"] = "Pattern 3"
+    state = with_ids(inventory)
+    a, b, c = [row["id"] for row in state["patterns"]]
+    _, final = compile_plan(state, {
+        "revision": state["revision"], "patterns": {"order": [c, a, b]},
+    })
+    assert [row["name"] for row in final["patterns"]] == ["Pattern 1", "Chorus", "Verse"]
+
+
 def test_mixer_step_remaps_destinations_routes_and_slots(inventory):
     state = with_ids(inventory)
     _, a, b, _ = [row["id"] for row in state["mixer"]]

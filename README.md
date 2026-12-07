@@ -563,6 +563,7 @@ rejected. Sidechain routing does not select a plugin's internal sidechain detect
 |------|-------------|
 | `fl_get_organization_inventory` | Read channels, used patterns, Playlist tracks, Mixer inserts, slots, colors, routes, and a `revision` with row ids |
 | `fl_apply_organization_plan` | Preview (`dry_run=True`, default) or apply `order` and `edits` (name/color) per category in one verified call |
+| `fl_delete_mixer_track` | Delete one unused Mixer insert (no channel routed to it, no insert sending to it) through its track menu; preview the menu without `confirm` |
 
 Build the plan from a fresh inventory: each of `channels`, `patterns`, `playlist`, and
 `mixer` takes `order` (a permutation of the listed ids among their current slots) and
@@ -573,6 +574,13 @@ followed the insert. Patterns and Mixer inserts move in-process. Channel Rack ro
 input, so keep the mouse and keyboard untouched while a plan runs. On a 224-step live
 test the native input occupied about 5 s of a 48 s run. After any failure, read a fresh
 inventory before building the next plan.
+
+`fl_delete_mixer_track` selects the insert through the scripting API, right-clicks the
+selected strip with a background window message, checks the menu title names the
+insert, chooses Delete and answers FL's "Delete tracks" prompt only when it says one
+track. It then verifies the whole Mixer, channel targets and routes against the
+predicted shift. The Mixer window must be open (it may stay behind other windows).
+Delete several inserts from the highest index down.
 
 ### Patterns, Timing, and Playlist
 

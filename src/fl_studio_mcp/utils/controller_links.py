@@ -147,9 +147,12 @@ class _Menu:
         box = mask.crop((0, rows[0], width, rows[-1] + 1)).getbbox()
         return box[0], rows[0], box[2], rows[-1] + 1
 
-    def select(self, matches, description):
-        """Cycle once through every enabled item, then activate the single match."""
+    def items(self):
+        """Read every enabled item once, in menu order, without activating any."""
         self.learn_highlight()
+        return self._scan(lambda text: False)[0]
+
+    def _scan(self, matches):
         seen, found, start = [], [], None
         for step in range(_MAX_MENU_ITEMS + 1):
             image = self.capture()
@@ -165,6 +168,12 @@ class _Menu:
             self.move(1)
         else:
             raise RuntimeError("FL menu is longer than the supported bound")
+        return seen, found
+
+    def select(self, matches, description):
+        """Cycle once through every enabled item, then activate the single match."""
+        self.learn_highlight()
+        seen, found = self._scan(matches)
         if len(found) != 1:
             raise RuntimeError(
                 "Expected exactly one menu item for %s, found %d; menu read as: %s"

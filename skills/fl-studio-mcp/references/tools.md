@@ -124,3 +124,4 @@ Generated from the server's live `tools/list` (119 tools). Signature: `name(requ
 - `fl_read_project_snapshot(path, expected_sha256, reference_paths?, include_notes?)` — Read complete saved Playlist, channel samples and pattern/channel notes.
 - `fl_get_organization_inventory()` — Read ordered channels, used patterns, active Playlist lanes, Mixer and routing.
 - `fl_apply_organization_plan(plan, dry_run?, timeout?)` — Preview or apply one guarded project organization plan.
+- `fl_delete_mixer_track(track, expected_name, confirm?)` — Delete one unused Mixer insert through its track menu; later inserts shift down.

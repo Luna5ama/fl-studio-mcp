@@ -516,3 +516,25 @@ def register_organization_tools(mcp):
                 "success": False, "error": str(exc), "completed": [],
                 "current_state": None, "current_state_error": str(exc),
             }
+
+    @mcp.tool()
+    def fl_delete_mixer_track(track: int, expected_name: str, confirm: bool = False) -> dict:
+        """Delete one unused Mixer insert through its FL track menu; later inserts shift down.
+
+        Refuses inserts that a channel is routed to or another insert sends to.
+        Without confirm, opens the track menu, reads its items and closes it.
+        With confirm, chooses Delete and verifies the whole Mixer, channel targets
+        and routes against the predicted shift. Uses background window messages:
+        FL may stay behind other windows but must not be minimized. Delete
+        several inserts from the highest index down.
+        """
+        if sys.platform != "win32":
+            return {"success": False, "error": "Requires the FL Studio Windows desktop"}
+        from fl_studio_mcp.utils.mixer_tracks import delete_mixer_track
+
+        try:
+            return {"success": True, **delete_mixer_track(
+                get_connection(), track, expected_name, confirm,
+            )}
+        except (RuntimeError, ValueError, OSError) as exc:
+            return {"success": False, "error": str(exc)}

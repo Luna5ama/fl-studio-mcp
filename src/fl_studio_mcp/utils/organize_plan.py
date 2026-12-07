@@ -13,7 +13,7 @@ def with_ids(state):
 
 
 def _position_name(kind, name, previous, current):
-    prefix = {"mixer": "Insert ", "playlist": "Track "}.get(kind)
+    prefix = {"mixer": "Insert ", "playlist": "Track ", "patterns": "Pattern "}.get(kind)
     if prefix and name == f"{prefix}{previous}":
         return f"{prefix}{current}"
     return name

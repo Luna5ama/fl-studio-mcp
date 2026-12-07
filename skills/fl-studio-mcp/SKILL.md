@@ -49,7 +49,7 @@ description: 通过 fl-studio-mcp 服务器操作正在运行的 FL Studio：读
 - 破坏性参数（`overwrite`、`confirm`、`replace_existing`、`allow_recreate`、`exclusive`、`fl_delete_*`、`fl_clear_piano_roll`、`mode="replace"`）只在用户明确要求时使用；需要时填 `expected_plugin`/`expected_name`/`expected_pattern` 等身份守卫，值取自刚读到的状态。
 - 超时或结果不确定时，操作可能仍在 FL 里执行：先查 `fl_get_plugin_load_status`、`fl_get_plugin_preset_status`、`fl_inspect_render_state` 或重新读取工程，确认后再决定。导出不确定时绝不自动重渲染。
 - 文件路径一律绝对路径。保存已命名工程用 `fl_save_current_project(expected_project=<当前 .flp 文件名>)`；另存为才用 `fl_save_project`。大改动前建议先保存或另存一份。
-- 整理工程：`fl_get_organization_inventory` → `fl_apply_organization_plan(dry_run=True)` 预览给用户看 → 确认后 `dry_run=False`。任何失败后重新取 inventory 再规划。
+- 整理工程：`fl_get_organization_inventory` → `fl_apply_organization_plan(dry_run=True)` 预览给用户看 → 确认后 `dry_run=False`。任何失败后重新取 inventory 再规划。没用的 Mixer insert（没有通道送入、没有别的 insert 发送过来）用 `fl_delete_mixer_track(track, expected_name, confirm=True)` 从大编号往小删，Mixer 窗口要打开。
 
 ## 6. 常用流程
 

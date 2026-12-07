@@ -14,6 +14,8 @@ from ctypes import wintypes
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
+WM_RBUTTONDOWN = 0x0204
+WM_RBUTTONUP = 0x0205
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 VK_RETURN = 0x0D
@@ -124,7 +126,7 @@ class BackgroundUI:
         time.sleep(0.03)
         u.PostMessageW(hwnd, WM_KEYUP, virtual_key, 1 | scan << 16 | 0xC0000000)
 
-    def post_click(self, hwnd, offset):
+    def post_click(self, hwnd, offset, button="left"):
         """Click at an offset inside hwnd (window coordinates) via messages only."""
         self._owned(hwnd)
         u = self.window.user
@@ -145,9 +147,13 @@ class BackgroundUI:
         u.ScreenToClient(target, ctypes.byref(point))
         position = (point.y & 0xFFFF) << 16 | (point.x & 0xFFFF)
         u.PostMessageW(target, WM_MOUSEMOVE, 0, position)
-        u.PostMessageW(target, WM_LBUTTONDOWN, 0x0001, position)
+        down, up, held = (
+            (WM_RBUTTONDOWN, WM_RBUTTONUP, 0x0002) if button == "right"
+            else (WM_LBUTTONDOWN, WM_LBUTTONUP, 0x0001)
+        )
+        u.PostMessageW(target, down, held, position)
         time.sleep(0.05)
-        u.PostMessageW(target, WM_LBUTTONUP, 0, position)
+        u.PostMessageW(target, up, 0, position)
 
     def wait_windows(self, class_name, count=1, title=None, timeout=3.0, exclude=()):
         deadline = time.monotonic() + timeout

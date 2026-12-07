@@ -253,12 +253,31 @@ def _ready(kind, source, destination):
     return {"status": "ready"}
 
 
+def _select_mixer(params):
+    """Show the Mixer and select one named insert so its strip scrolls into view."""
+    _guard()
+    track = params.get("track")
+    if type(track) is not int or not 1 <= track < mixer.trackCount() - 1:
+        raise ValueError("Expected a real Mixer insert")
+    if mixer.getTrackName(track) != params.get("name"):
+        raise RuntimeError("Mixer insert name changed")
+    if params.get("session") != _SESSION or params.get("project") != _project():
+        raise RuntimeError("FL project changed before the Mixer menu")
+    ui.showWindow(midi.widMixer)
+    ui.setFocused(midi.widMixer)
+    mixer.deselectAll()
+    mixer.setActiveTrack(track)
+    return {"status": "selected"}
+
+
 def dispatch(action, params):
     if not action.startswith("organize."):
         return None
     command = action.removeprefix("organize.")
     if command == "inventory":
         return {"state": _inventory()}
+    if command == "selectMixer":
+        return _select_mixer(params)
     if command == "stepMixer":
         _guard()
         source, direction = params.get("source"), params.get("direction")
