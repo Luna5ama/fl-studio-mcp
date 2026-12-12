@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import struct
 import wave
 from pathlib import Path
 from zipfile import ZipFile
@@ -86,6 +87,12 @@ def plan(tmp_path):
         (("channels", 0, "volume"), float("nan")),
         (("mixer", 1, "sends", 0, "insert"), 1),
         (("mixer", 1, "effects"), ["room"]),
+        (("mixer", 2, "effects"), [{"kind": "stereo_enhancer", "separation": -129}]),
+        (("mixer", 2, "effects"), [{"kind": "stereo_enhancer", "phase_offset": 257}]),
+        (("mixer", 2, "effects"), [{"kind": "stereo_enhancer", "phase_offset": 1.75}]),
+        (("mixer", 2, "effects"), [{"kind": "stereo_enhancer", "separation_first": "false"}]),
+        (("mixer", 2, "effects"), [{"kind": "stereo_enhancer", "filename": "other.fst"}]),
+        (("mixer", 2, "effects"), [{"phase_offset": 80}]),
         (("automation", 0, "indices"), [1, 1]),
         (("automation", 0, "points", 0, "time"), 1),
         (("automation", 0, "points", 1, "time"), 0),
@@ -190,3 +197,74 @@ def test_real_factory_round_trip(tmp_path, plan):
         paths = [v.decode("utf-16-le").rstrip("\0") for n, v in _read(payload) if n == 196]
         assert paths == [name, name]
     assert not list(tmp_path.glob(".flp-check-*"))
+
+
+def test_stereo_slot_readback(plan):
+    pytest.importorskip("flpkit")
+    from types import SimpleNamespace
+
+    from fl_studio_mcp.utils.sampler_flp import _verify_effects
+
+    plan["automation"] = []
+    plan["mixer"][1]["effects"] = [{"kind": "stereo_enhancer"}]
+    plan["mixer"][0]["effects"] = plan["mixer"][2]["effects"] = []
+    model = SamplerPlan.model_validate(plan)
+    fx = model.mixer[1].effects[0]
+    assert fx.separation == fx.phase_offset == 0 and fx.separation_first is True
+    name = "Fruity Stereo Enhancer"
+    state = struct.pack("<6i", 0, 256, 0, 0, 1, 0)
+    factory = SimpleNamespace(fx={fx: (name, state)})
+    block = [
+        (103, b""),
+        (201, name.encode("utf-16-le")),
+        (212, struct.pack("<II", 1, 0)),
+        (155, b""),
+        (128, b""),
+        (41, b""),
+        (213, state),
+        (98, b"\0\0"),
+    ]
+    _verify_effects(model, block, factory)
+    for pos, value in [
+        (6, (213, state[:-4])),
+        (7, (98, b"\1\0")),
+        (2, (212, b"short")),
+        (2, (212, struct.pack("<II", 2, 0))),
+        (3, (99, b"")),
+    ]:
+        altered = block.copy()
+        altered[pos] = value
+        with pytest.raises(RuntimeError, match="readback"):
+            _verify_effects(model, altered, factory)
+
+
+@pytest.mark.skipif(not os.environ.get("FL_STUDIO_INSTALL_DIR"), reason="needs factory templates")
+def test_two_stereo_enhancers_keep_order_and_settings(tmp_path, plan):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _read
+
+    plan["mixer"][1]["effects"] = [
+        {
+            "kind": "stereo_enhancer",
+            "separation": -18,
+            "phase_offset": 80,
+            "separation_first": False,
+        },
+        "lowpass",
+        {"kind": "stereo_enhancer", "separation": 24, "phase_offset": -80},
+    ]
+    spec = tmp_path / "stereo.json"
+    spec.write_text(json.dumps(plan), encoding="utf-8")
+    dest = tmp_path / "stereo.flp"
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    create_project(spec, digest, dest, os.environ["FL_STUDIO_INSTALL_DIR"])
+    events = _read(dest.read_bytes())
+    slots = [
+        (struct.unpack_from("<II", events[i + 1][1]), struct.unpack("<6i", events[i + 5][1]))
+        for i, (n, d) in enumerate(events)
+        if n == 201 and d.decode("utf-16-le").strip("\0") == "Fruity Stereo Enhancer"
+    ]
+    assert slots == [
+        ((1, 0), (0, 256, -18, 80, 0, 0)),
+        ((1, 2), (0, 256, 24, -80, 1, 0)),
+    ]

@@ -56,6 +56,14 @@ JSON as UTF-8. Replace the sample path with an absolute path to a local WAV.
   `limiter`, `room`, `hall`, `cloud`, `echo`, `lowpass`, and `highpass`. Reverbs are wet
   returns. Filter automation addresses the first filter on the specified insert.
   Other targets are `channel_volume` and `mixer_volume`.
+- An effect can also be an object for Fruity Stereo Enhancer. For instance,
+  `{"kind":"stereo_enhancer","separation":-18,"phase_offset":80,"separation_first":false}`
+  delays the right channel then widens the result. Both knob positions are integers.
+  Separation ranges from -128 to +128, with zero neutral and +128 mono.
+  Phase offset ranges from -256 to +256. Positive values delay the right channel,
+  negative values delay the left. The scale is nonlinear. A value of +80 gave 43
+  samples at 44.1 kHz in a native impulse test. Both knobs default to zero and
+  `separation_first` defaults to true. The generated effect remains editable in FL.
 - Each channel can include a `sha256` for its WAV. Use it for reproducible builds.
 
 ## Create the project

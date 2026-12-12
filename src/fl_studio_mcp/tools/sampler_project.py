@@ -40,9 +40,26 @@ class Send(_Model):
     level: Level = Field(description="FL send knob position, 0.8 is unity")
 
 
+class StereoEnhancer(_Model):
+    """Fruity Stereo Enhancer with the native integer control positions."""
+
+    model_config = ConfigDict(frozen=True)
+    kind: Literal["stereo_enhancer"]
+    separation: int = Field(
+        default=0, ge=-128, le=128, description="Negative widens, +128 sums to mono"
+    )
+    phase_offset: int = Field(
+        default=0,
+        ge=-256,
+        le=256,
+        description="Nonlinear FL knob. Positive delays right, +80 gives 43 samples at 44.1 kHz",
+    )
+    separation_first: bool = Field(default=True, description="Separate before phase offset")
+
+
 class MixerTrack(Label):
     level: Level = 0.8
-    effects: list[Effect] = Field(default_factory=list, max_length=10)
+    effects: list[Effect | StereoEnhancer] = Field(default_factory=list, max_length=10)
     sends: list[Send] = Field(default_factory=list)
 
 
@@ -216,7 +233,7 @@ def register_sampler_project_tools(mcp):
 
         Uses the FL Studio 2026 factory templates and flpkit (Python 3.11+).
         Channel and Mixer indices start at 0, Pattern and Playlist tracks at 1.
-        Supports native Sampler notes, slide notes, mixer sends, fixed stock effects,
+        Supports native Sampler notes, slide notes, mixer sends, stock effects,
         automation clips and markers. All input paths must be absolute. Set sample_paths
         to "relative" for a relocatable FLP. A .zip output bundles the FLP with all
         WAVs at the archive root, rejecting basename collisions. Never overwrites or

@@ -19,7 +19,7 @@ from flpkit.formats.automation import AutomationFormat, FlpAutomationPoint
 from flpkit.formats.notes import NOTE_FLAGS_DEFAULT, NOTE_STRUCT
 from flpkit.formats.playlist import RECORD_HEAD
 
-from fl_studio_mcp.tools.sampler_project import SamplerPlan
+from fl_studio_mcp.tools.sampler_project import SamplerPlan, StereoEnhancer
 from fl_studio_mcp.utils.project_files_windows import _publish_file, inspect_wav
 
 # FL 2026 ships these factory projects with a 24.2.99 file header, 80-byte
@@ -33,6 +33,11 @@ _PRESETS = {
         "Fruity Delay 2",
         "Default (send)",
         "f3ddde6e56ab58a17a3ad58f7f8d6774b0a83ddf2d0e71ed7fe7d37f9a9bf555",
+    ),
+    "stereo_enhancer": (
+        "Fruity Stereo Enhancer",
+        "Default",
+        "1bc4781264331e3645a37823b51f6f7c95da1d6cda3f269fb2e985bb41ab7272",
     ),
     "clipper": (
         "Fruity Soft Clipper",
@@ -192,10 +197,17 @@ class _Factory:
         effects = {f for m in plan.mixer for f in m.effects}
         for effect in effects - self.fx.keys():
             filt = effect in ("lowpass", "highpass")
-            name, preset, sha = _PRESETS["filter" if filt else effect]
+            key = effect.kind if isinstance(effect, StereoEnhancer) else effect
+            name, preset, sha = _PRESETS["filter" if filt else key]
             path = self.directory / "Patches/Plugin presets/Effects" / name / (preset + ".fst")
             blob = bytearray(next(d for n, d in _read(_checked(path, sha)) if n == 213))
-            if filt:
+            if isinstance(effect, StereoEnhancer):
+                # Preserve the factory pan, gain and polarity. This order is
+                # significant for true stereo instruments and phase offsets.
+                struct.pack_into(
+                    "<iii", blob, 8, effect.separation, effect.phase_offset, effect.separation_first
+                )
+            elif filt:
                 high = effect == "highpass"
                 struct.pack_into(
                     "<5i",
@@ -442,10 +454,36 @@ def _assemble(plan, factory, sample_names):
     yield from _mixer(plan, factory)
 
 
-def _verify(plan, path, sample_names):
+def _verify_effects(plan, events, factory):
+    """Read each native mixer slot back, including its settings and routing ID."""
+    expected = [
+        (i, slot, *factory.fx[effect])
+        for i, strip in enumerate(plan.mixer)
+        for slot, effect in enumerate(strip.effects)
+    ]
+    actual = []
+    mixer = False
+    for index, (tag, raw) in enumerate(events):
+        if tag == 103:
+            mixer = True
+        if not mixer or tag != 201:
+            continue
+        detail = events[index + 1 : index + 7]
+        if [n for n, _ in detail] != [212, 155, 128, 41, 213, 98] or len(detail[0][1]) < 8:
+            raise RuntimeError("Malformed mixer effect in FLP readback")
+        insert, slot = struct.unpack_from("<II", detail[0][1])
+        if _uint(detail[-1][1]) != slot:
+            raise RuntimeError("Mixer wrapper and slot disagree in FLP readback")
+        actual.append((insert, slot, raw.decode("utf-16-le").rstrip("\0"), detail[4][1]))
+    if actual != expected:
+        raise RuntimeError("Sampler FLP failed mixer effect readback")
+
+
+def _verify(plan, path, sample_names, factory):
     # flpkit exposes only part of each note, so also check the slide and fine
     # pitch bytes, root keys, mixer assignments and instrument filenames.
     events = _read(path.read_bytes())
+    _verify_effects(plan, events, factory)
     paths = [v.decode("utf-16-le").rstrip("\0") for n, v in events if n == 196]
     inserts = [_uint(v) for n, v in events if n == 104][: len(plan.channels)]
     roots = [_uint(v) for n, v in events if n == 135]
@@ -511,7 +549,7 @@ def write_sampler_flp(plan: SamplerPlan, install: Path, out: Path):
     with TemporaryDirectory(dir=out.parent, prefix=".flp-check-") as temp:
         draft = Path(temp) / out.with_suffix(".flp").name
         draft.write_bytes(payload)
-        result = _verify(plan, draft, names)
+        result = _verify(plan, draft, names, factory)
         staged = draft
         if package:
             staged = Path(temp) / out.name
