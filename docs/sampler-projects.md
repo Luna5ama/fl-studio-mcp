@@ -89,9 +89,33 @@ Use `"channel": 0` on the notes to play this split. Both ends of each key
 region are inclusive. Equal bounds assign one key. Overlapping regions stack
 voices. Omitting `key_region` keeps the unrestricted factory keyboard. The
 range also applies when playing the Sampler directly. A note outside every
-child's region will be silent. Put pitch slides that cross a split on a
-dedicated unrestricted Sampler. The writer verifies channel types, child
-links, keyboard regions and sample assignments after saving.
+child's region will be silent. Put a slide and its sounding note on the
+same Layer to cross a split. In FL Studio 2026 the slide bends the already
+sounding child through the boundary. A slide sent directly to a restricted
+Sampler can be dropped if its destination lies outside the region. Give
+independently bending lines separate controllers. The writer verifies
+channel types, child links, keyboard regions and sample assignments after saving.
+
+## Organize the Playlist
+
+Use an empty header or a musical track as the parent. Set
+`"group_with_above": true` on each following row in the same group.
+The first row cannot have a parent. An ungrouped row starts a new section.
+Every row counts toward the one-based track numbers, including empty ones.
+`height` is a multiplier, with 1.0 as the default, 0 at minimum height
+and 8 as the writer's upper limit. The writer verifies names, colors,
+groups and heights for all declared Playlist rows after serialization.
+
+```json
+{
+  "tracks": [
+    {"name": "DRUMS", "height": 0.6, "color": "EC6C5E"},
+    {"name": "Kick", "group_with_above": true},
+    {"name": "Hats", "group_with_above": true, "height": 0.75},
+    {"name": "Bass"}
+  ]
+}
+```
 
 ## Create the project
 

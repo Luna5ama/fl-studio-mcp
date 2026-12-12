@@ -35,6 +35,15 @@ class Label(_Model):
     color: str = Field(default="647780", pattern=r"^[0-9a-fA-F]{6}$", description="RRGGBB")
 
 
+class PlaylistTrack(Label):
+    """One Playlist row. Grouped rows follow the nearest ungrouped row above them."""
+
+    group_with_above: bool = Field(default=False, description="Join the preceding row's group")
+    height: float = Field(
+        default=1.0, ge=0, le=8, description="Relative row height (1 is normal, 0 is minimum)"
+    )
+
+
 class Send(_Model):
     insert: int = Field(ge=1, le=125)
     level: Level = Field(description="FL send knob position, 0.8 is unity")
@@ -170,7 +179,7 @@ class SamplerPlan(_Model):
     channels: list[Channel | Layer] = Field(min_length=1, max_length=999)
     patterns: list[Pattern] = Field(min_length=1, max_length=999)
     clips: list[Clip] = Field(min_length=1)
-    tracks: list[Label] = Field(min_length=1, max_length=500, description="One-based")
+    tracks: list[PlaylistTrack] = Field(min_length=1, max_length=500, description="One-based")
     mixer: list[MixerTrack] = Field(
         min_length=1, max_length=126, description="Master first, then numbered inserts"
     )
@@ -179,6 +188,8 @@ class SamplerPlan(_Model):
 
     @model_validator(mode="after")
     def check_references(self):
+        if self.tracks[0].group_with_above:
+            raise ValueError("The first Playlist track has no track above it")
         if len(self.channels) + len(self.automation) > 999:
             raise ValueError("Too many instrument and automation channels")
         names = [c.name.casefold() for c in [*self.channels, *self.automation]]

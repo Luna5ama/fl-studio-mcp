@@ -81,6 +81,11 @@ def plan(tmp_path):
 @pytest.mark.parametrize(
     "path,value",
     [
+        (("tracks", 0, "group_with_above"), True),
+        (("tracks", 1, "group_with_above"), 1),
+        (("tracks", 1, "height"), float("nan")),
+        (("tracks", 0, "height"), -0.1),
+        (("tracks", 0, "height"), 8.01),
         (("channels", 1, "name"), "STRING"),
         (("channels", 1, "insert"), 3),
         (("channels", 0, "release"), True),
@@ -172,6 +177,8 @@ def test_bundle_catches_a_sample_changed_between_reads(tmp_path):
 
 @pytest.mark.skipif(not os.environ.get("FL_STUDIO_INSTALL_DIR"), reason="needs factory templates")
 def test_real_factory_round_trip(tmp_path, plan):
+    plan["tracks"][0].update(name="和弦", height=1.25, color="60aac6")
+    plan["tracks"][1].update(group_with_above=True, height=0.625)
     pytest.importorskip("flpkit")
     from fl_studio_mcp.utils.sampler_flp import _read
 
@@ -386,3 +393,35 @@ def test_layer_before_and_after_sampler_roundtrip(tmp_path, plan):
         (65, 127),
         (0, 256),
     ]
+
+
+def test_playlist_row_layout_and_readback(plan):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _playlist_row, _verify_playlist_rows
+
+    plan["tracks"][1].update(group_with_above=True, height=0.75, color="A8773E")
+    plan["tracks"].append({"name": "New section", "height": 0.0})
+    score = SamplerPlan.model_validate(plan)
+    events = []
+    for i, row in enumerate(score.tracks, 1):
+        base = struct.pack("<I", i) + bytes(range(4, 70))
+        raw = _playlist_row(base, row)
+        assert raw[8:13] == base[8:13]
+        assert raw[17:46] == base[17:46]
+        assert raw[47:] == base[47:]
+        events.extend([(238, raw), (43, b"\1"), (239, (row.name + "\0").encode("utf-16le"))])
+    assert events[0][1][46] == events[6][1][46] == 0
+    assert events[3][1][46] == 1
+    assert events[3][1][4:8] == bytes.fromhex("a8773e00")
+    assert struct.unpack_from("<f", events[3][1], 13)[0] == 0.75
+    _verify_playlist_rows(score, events)
+    for i in (0, 4, 13, 46):
+        changed = bytearray(events[3][1])
+        changed[i] ^= 1
+        with pytest.raises(RuntimeError, match="Playlist"):
+            _verify_playlist_rows(score, [*events[:3], (238, bytes(changed)), *events[4:]])
+    for bad in (events[:-1], events[:-3], events + events[:3], events + events[-1:]):
+        with pytest.raises(RuntimeError, match="Playlist"):
+            _verify_playlist_rows(score, bad)
+    with pytest.raises(ValueError, match="Playlist"):
+        _playlist_row(bytes(69), score.tracks[0])

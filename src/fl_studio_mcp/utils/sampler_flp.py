@@ -352,6 +352,18 @@ def _clip_map(plan):
     return sorted(clips)
 
 
+def _playlist_row(raw, row):
+    # The supported Basic template uses the 70-byte FL Track event. Keep its
+    # mode, height lock, performance settings and all unused fields intact.
+    if len(raw) != 70:
+        raise ValueError("Unknown FL Playlist track layout")
+    data = bytearray(raw)
+    struct.pack_into("<I", data, 4, _color(row))
+    struct.pack_into("<f", data, 13, row.height)
+    data[46] = int(row.group_with_above)
+    return bytes(data)
+
+
 def _arrangement(plan, factory):
     ids, events = factory.ids, factory.basic
     track = 0
@@ -382,8 +394,7 @@ def _arrangement(plan, factory):
         if n == 238:
             track = _uint(value[:4])
             if track <= len(plan.tracks):
-                color = _color(plan.tracks[track - 1])
-                value = value[:4] + struct.pack("<I", color) + value[8:]
+                value = _playlist_row(value, plan.tracks[track - 1])
         if n == 43 and track <= len(plan.tracks):
             yield 43, 1
             yield 239, plan.tracks[track - 1].name
@@ -529,11 +540,42 @@ def _verify_channels(plan, events, sample_names):
             raise RuntimeError(f"FLP failed instrument readback for {channel.name}")
 
 
+def _verify_playlist_rows(plan, events):
+    # Read the serialized IDs, labels and row settings, including empty
+    # group headers. The flpkit playlist view describes clips only.
+    track = 0
+    seen = set()
+    named = set()
+    for n, raw in events:
+        if n == 238:
+            track = _uint(raw[:4])
+            if not 1 <= track <= len(plan.tracks):
+                continue
+            row = plan.tracks[track - 1]
+            if (
+                track in seen
+                or len(raw) != 70
+                or raw[4:8] != bytes.fromhex(row.color) + b"\x00"
+                or raw[13:17] != struct.pack("<f", row.height)
+                or raw[46] != int(row.group_with_above)
+            ):
+                raise RuntimeError(f"Playlist row mismatch at track {track}")
+            seen.add(track)
+        elif n == 239 and 1 <= track <= len(plan.tracks):
+            name = plan.tracks[track - 1].name
+            if track in named or raw != (name + "\0").encode("utf-16le"):
+                raise RuntimeError(f"Playlist label mismatch at track {track}")
+            named.add(track)
+    if len(seen) != len(plan.tracks) or seen != named:
+        raise RuntimeError("Incomplete Playlist rows or labels")
+
+
 def _verify(plan, path, sample_names, factory):
     # flpkit exposes only part of each note, so also check the slide and fine
     # pitch bytes, root keys, mixer assignments and instrument filenames.
     events = _read(path.read_bytes())
     _verify_effects(plan, events, factory)
+    _verify_playlist_rows(plan, events)
     _verify_channels(plan, events, sample_names)
     note_blocks = [v for n, v in events if n == 224]
     if len(note_blocks) != len(plan.patterns):
