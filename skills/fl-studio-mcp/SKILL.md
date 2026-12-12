@@ -9,7 +9,7 @@ description: 通过 fl-studio-mcp 服务器操作正在运行的 FL Studio：读
 
 ## 新建采样器工程与独立桌面渲染
 
-新建工程可以先取 `fl_get_sampler_project_schema`，再由 `fl_create_sampler_project` 根据 SHA-256、JSON 乐谱和本机 WAV 写出 FLP 或 ZIP。可迁移的 FLP 选 `sample_paths="relative"` 并将素材放在工程目录内。见仓库 `docs/sampler-projects.md`。
+新建工程可以先取 `fl_get_sampler_project_schema`，再由 `fl_create_sampler_project` 根据 SHA-256、JSON 乐谱和本机 WAV 写出 FLP 或 ZIP。需要在一个 Piano Roll 演奏多个采样器时，可添加 `kind="layer"` 的通道并列出 `children` 索引，子通道用 `key_region` 指定包含两端的键区。可迁移的 FLP 选 `sample_paths="relative"` 并将素材放在工程目录内。见仓库 `docs/sampler-projects.md`。
 
 要求不弹窗时，对可信的已保存 FLP 使用 `fl_render_project_background`。它在 Windows 独立桌面导出，不需要 MIDI 连接。若已有 FL 运行，会直接返回错误。保留现有实例，禁止自动改用前台操作。这三个工具可以跳过实时连接及前台检查。
 

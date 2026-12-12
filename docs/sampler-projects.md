@@ -64,7 +64,34 @@ JSON as UTF-8. Replace the sample path with an absolute path to a local WAV.
   negative values delay the left. The scale is nonlinear. A value of +80 gave 43
   samples at 44.1 kHz in a native impulse test. Both knobs default to zero and
   `separation_first` defaults to true. The generated effect remains editable in FL.
-- Each channel can include a `sha256` for its WAV. Use it for reproducible builds.
+- Each Sampler can include a `sha256` for its WAV. Use it for reproducible builds.
+
+### Play several Samplers from a single Piano Roll
+
+Add a channel with `"kind": "layer"` and list its zero-based child channel indices.
+Children must be distinct Samplers. They keep their own level, root, envelope,
+mixer insert and sample. The Layer needs no WAV. It can precede its children
+or follow them.
+
+```json
+{
+  "channels": [
+    {"name": "Keys", "kind": "layer", "children": [1, 2]},
+    {"name": "Low", "insert": 1, "root": 48, "key_region": {"low": 0, "high": 59},
+     "path": "D:\\Music\\Night\\Sounds\\Low.wav"},
+    {"name": "High", "insert": 2, "root": 72, "key_region": {"low": 60, "high": 127},
+     "path": "D:\\Music\\Night\\Sounds\\High.wav"}
+  ]
+}
+```
+
+Use `"channel": 0` on the notes to play this split. Both ends of each key
+region are inclusive. Equal bounds assign one key. Overlapping regions stack
+voices. Omitting `key_region` keeps the unrestricted factory keyboard. The
+range also applies when playing the Sampler directly. A note outside every
+child's region will be silent. Put pitch slides that cross a split on a
+dedicated unrestricted Sampler. The writer verifies channel types, child
+links, keyboard regions and sample assignments after saving.
 
 ## Create the project
 

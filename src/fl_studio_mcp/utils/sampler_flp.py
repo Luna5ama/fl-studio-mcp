@@ -19,7 +19,7 @@ from flpkit.formats.automation import AutomationFormat, FlpAutomationPoint
 from flpkit.formats.notes import NOTE_FLAGS_DEFAULT, NOTE_STRUCT
 from flpkit.formats.playlist import RECORD_HEAD
 
-from fl_studio_mcp.tools.sampler_project import SamplerPlan, StereoEnhancer
+from fl_studio_mcp.tools.sampler_project import Channel, Layer, SamplerPlan, StereoEnhancer
 from fl_studio_mcp.utils.project_files_windows import _publish_file, inspect_wav
 
 # FL 2026 ships these factory projects with a 24.2.99 file header, 80-byte
@@ -100,6 +100,8 @@ def _sources(plan, out):
     names = []
     package = out.suffix.lower() == ".zip"
     for channel in plan.channels:
+        if isinstance(channel, Layer):
+            continue
         path = Path(channel.path)
         if not path.is_absolute() or path.suffix.lower() != ".wav" or not path.is_file():
             raise ValueError(f"Expected an absolute existing WAV path: {path}")
@@ -269,10 +271,23 @@ def _links(plan, factory):
 
 
 def _channels(plan, factory, groups, sample_names):
+    samples = iter(sample_names)
     for i, channel in enumerate(plan.channels):
-        wav = sample_names[i]
+        layer = isinstance(channel, Layer)
+        wav = None if layer else next(samples)
         env = 0
         for n, value in factory.sampler:
+            if layer:
+                if n == 21:
+                    value = 3  # Native Layer channel type
+                elif n == 50:
+                    for child in channel.children:
+                        yield 94, child
+                elif n in (132, 196):
+                    continue  # No Sampler cut group or WAV reference
+            elif n == 215 and channel.key_region:
+                region = channel.key_region
+                value = value[:68] + struct.pack("<II", region.low, region.high) + value[76:]
             if n == 64:
                 value = i
             elif n == 203:
@@ -282,13 +297,14 @@ def _channels(plan, factory, groups, sample_names):
             elif n == 41:
                 value = 1
             elif n == 104:
-                value = channel.insert
+                value = 0 if layer else channel.insert
             elif n == 219:
-                value = value[:4] + struct.pack("<I", round(12800 * channel.volume)) + value[8:]
+                level = 12800 if layer else round(12800 * channel.volume)
+                value = value[:4] + struct.pack("<I", level) + value[8:]
             elif n == 145:
                 value = groups.index(channel.group)
             elif n == 218:
-                if env == 1 and channel.release is not None:
+                if env == 1 and not layer and channel.release is not None:
                     value = (
                         value[:4]
                         + struct.pack("<7i", 1, 100, 100, 100, 100, 128, channel.release)
@@ -296,11 +312,12 @@ def _channels(plan, factory, groups, sample_names):
                     )
                 env += 1
             elif n == 143:
-                value = 3  # keep the sample at its original speed
+                value = 10 if layer else 3  # Samplers keep their original speed
             elif n == 196:
                 value = wav
             yield n, value
-        yield 135, channel.root
+        if not layer:
+            yield 135, channel.root
         # Pattern names live after the first channel, separate from the note blocks.
         if not i:
             for j, p in enumerate(plan.patterns, 1):
@@ -479,20 +496,45 @@ def _verify_effects(plan, events, factory):
         raise RuntimeError("Sampler FLP failed mixer effect readback")
 
 
+def _verify_channels(plan, events, sample_names):
+    """Check the channel that owns each WAV, key region and Layer link."""
+    starts = [i for i, (tag, _) in enumerate(events) if tag == 64]
+    if len(starts) != len(plan.channels) + len(plan.automation):
+        raise RuntimeError("Unexpected channel count in FLP readback")
+    starts.append(len(events))
+    samples = iter(sample_names)
+    for i, channel in enumerate(plan.channels):
+        fields = {}
+        for tag, raw in events[starts[i] : starts[i + 1]]:
+            if tag in (64, 21, 104, 94, 135):
+                fields.setdefault(tag, []).append(_uint(raw))
+            elif tag == 196:
+                fields.setdefault(tag, []).append(raw.decode("utf-16-le").rstrip("\0"))
+            elif tag == 215:
+                if len(raw) < 76:
+                    raise RuntimeError("Truncated channel parameters in FLP readback")
+                fields.setdefault(tag, []).append(struct.unpack_from("<II", raw, 68))
+        expected = {64: [i], 21: [3], 104: [0], 215: [(0, 256)]}
+        if isinstance(channel, Channel):
+            region = channel.key_region
+            expected[21] = [0]
+            expected[104] = [channel.insert]
+            expected[135] = [channel.root]
+            expected[196] = [next(samples)]
+            if region:
+                expected[215] = [(region.low, region.high)]
+        else:
+            expected[94] = channel.children
+        if fields != expected:
+            raise RuntimeError(f"FLP failed instrument readback for {channel.name}")
+
+
 def _verify(plan, path, sample_names, factory):
     # flpkit exposes only part of each note, so also check the slide and fine
     # pitch bytes, root keys, mixer assignments and instrument filenames.
     events = _read(path.read_bytes())
     _verify_effects(plan, events, factory)
-    paths = [v.decode("utf-16-le").rstrip("\0") for n, v in events if n == 196]
-    inserts = [_uint(v) for n, v in events if n == 104][: len(plan.channels)]
-    roots = [_uint(v) for n, v in events if n == 135]
-    if (
-        paths != sample_names
-        or roots != [c.root for c in plan.channels]
-        or inserts != [c.insert for c in plan.channels]
-    ):
-        raise RuntimeError("Sampler FLP failed sample, root key or mixer readback")
+    _verify_channels(plan, events, sample_names)
     note_blocks = [v for n, v in events if n == 224]
     if len(note_blocks) != len(plan.patterns):
         raise RuntimeError("Unexpected number of note blocks")
@@ -530,6 +572,7 @@ def _verify(plan, path, sample_names, factory):
             raise RuntimeError(f"Failed to verify automation points for {lane.name}")
     return {
         "channels": len(project.channels),
+        "layers": sum(isinstance(c, Layer) for c in plan.channels),
         "patterns": len(plan.patterns),
         "notes": len(notes),
         "playlist_clips": len(clips),

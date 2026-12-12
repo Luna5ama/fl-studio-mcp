@@ -63,7 +63,32 @@ class MixerTrack(Label):
     sends: list[Send] = Field(default_factory=list)
 
 
+class KeyRegion(_Model):
+    """Inclusive MIDI key range for a Sampler, whether played directly or through Layer."""
+
+    low: Key
+    high: Key
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if self.low > self.high:
+            raise ValueError("Key region must start at or below its last key")
+        return self
+
+
+class Layer(Label):
+    """Native FL Layer. One Piano Roll can play several Samplers or a keyboard split."""
+
+    kind: Literal["layer"]
+    group: Name = "Layers"
+    children: list[Index] = Field(
+        min_length=1, max_length=998, description="Distinct zero-based Sampler channel indices"
+    )
+
+
 class Channel(Label):
+    kind: Literal["sampler"] = "sampler"
+    key_region: KeyRegion | None = None
     path: str = Field(description="Absolute path of an existing local WAV")
     sha256: str | None = Field(
         default=None, pattern="^[a-fA-F0-9]{64}$", description="Optional digest of the source WAV"
@@ -142,7 +167,7 @@ class SamplerPlan(_Model):
     )
     bpm: float = Field(ge=10, le=522, description="Quarter notes per minute in 4/4")
     ppq: Literal[96, 192, 384, 768, 960] = 384
-    channels: list[Channel] = Field(min_length=1, max_length=999)
+    channels: list[Channel | Layer] = Field(min_length=1, max_length=999)
     patterns: list[Pattern] = Field(min_length=1, max_length=999)
     clips: list[Clip] = Field(min_length=1)
     tracks: list[Label] = Field(min_length=1, max_length=500, description="One-based")
@@ -155,12 +180,18 @@ class SamplerPlan(_Model):
     @model_validator(mode="after")
     def check_references(self):
         if len(self.channels) + len(self.automation) > 999:
-            raise ValueError("Too many Sampler and automation channels")
+            raise ValueError("Too many instrument and automation channels")
         names = [c.name.casefold() for c in [*self.channels, *self.automation]]
         if len(names) != len(set(names)):
             raise ValueError("Channel names must be unique")
         for c in self.channels:
-            if c.insert >= len(self.mixer):
+            if isinstance(c, Layer):
+                if len(c.children) != len(set(c.children)) or any(
+                    i >= len(self.channels) or not isinstance(self.channels[i], Channel)
+                    for i in c.children
+                ):
+                    raise ValueError(f"Layer {c.name} needs distinct Sampler children")
+            elif c.insert >= len(self.mixer):
                 raise ValueError(f"Unknown mixer insert for {c.name}")
         for i, m in enumerate(self.mixer):
             destinations = [s.insert for s in m.sends]
@@ -173,7 +204,7 @@ class SamplerPlan(_Model):
             if any(n.time + n.length > limit_ticks for n in pattern.notes):
                 raise ValueError("Note extends beyond the supported timeline")
             if any(note.channel >= len(self.channels) for note in pattern.notes):
-                raise ValueError(f"Unknown Sampler channel in {pattern.name}")
+                raise ValueError(f"Unknown instrument channel in {pattern.name}")
         for clip in self.clips:
             if clip.start + clip.length > limit_ticks:
                 raise ValueError("Clip extends beyond the supported timeline")
@@ -233,7 +264,7 @@ def register_sampler_project_tools(mcp):
 
         Uses the FL Studio 2026 factory templates and flpkit (Python 3.11+).
         Channel and Mixer indices start at 0, Pattern and Playlist tracks at 1.
-        Supports native Sampler notes, slide notes, mixer sends, stock effects,
+        Supports native Sampler and Layer channels, key splits, slides, mixer sends, stock FX,
         automation clips and markers. All input paths must be absolute. Set sample_paths
         to "relative" for a relocatable FLP. A .zip output bundles the FLP with all
         WAVs at the archive root, rejecting basename collisions. Never overwrites or

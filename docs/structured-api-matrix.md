@@ -68,7 +68,7 @@
 | 工具或内部步骤 | 现有步骤 → 最佳路径与证据 |
 |---|---|
 | `fl_save_project` | d Ctrl+Shift+S、唯一文件对话框、按 control ID 提交绝对路径、按路径校验覆盖；c 检测文件稳定及 FLP 文件头，a 验证 changed。b 的无路径 `FPT_Save` / `FPT_SaveNew` 只适合原路径或版本号语义。指定路径 Save As 仍走 d，既有实机保存及 FLP 完整性证据见 Windows validation。 |
-| `fl_get_sampler_project_schema`、`fl_create_sampler_project` | c 从带 SHA-256 的 JSON 乐谱和本机 WAV 新建 FLP 或便携 ZIP。读取安装目录内指定版本的出厂模板，回读通道、音符、片段和自动化。详见 [Sampler 工程](sampler-projects.md)。 |
+| `fl_get_sampler_project_schema`、`fl_create_sampler_project` | c 从带 SHA-256 的 JSON 乐谱和本机 WAV 新建 FLP 或便携 ZIP。读取安装目录内指定版本的出厂模板，回读采样器、Layer 分键与子通道、音符、片段和自动化。详见 [Sampler 工程](sampler-projects.md)。 |
 | `fl_render_project_background` | c 校验已保存 FLP，检查无运行中的 FL，在 Windows 独立桌面启动原生 CLI 导出并校验 WAV。无需前台、MIDI 或按键。 |
 | `fl_export_wav` | a 检查模式/时间范围、准备 Playlist → d 触发 WAV、提交 staging、检查范围/尾音/格式控件、启动并观察渲染对话框 → c 校验 WAV、发布，最后核对恢复。整曲的 c `/R` 候选须比对渲染设置、音频内容与当前内存工程身份，选区和格式还原保留 d。历史整曲 778,050 帧、选区 75,600 帧。 |
 | `fl_inspect_render_state` | 现有 Win32 PID/标题、对话框和原生控件状态检查；后台读已有 HWND，c 仅能观察文件，无法代替启动前对话框身份。 |

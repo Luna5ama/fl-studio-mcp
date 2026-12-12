@@ -268,3 +268,121 @@ def test_two_stereo_enhancers_keep_order_and_settings(tmp_path, plan):
         ((1, 0), (0, 256, -18, 80, 0, 0)),
         ((1, 2), (0, 256, 24, -80, 1, 0)),
     ]
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        {"low": -1, "high": 60},
+        {"low": 0, "high": 128},
+        {"low": 60, "high": 59},
+        {"low": 3.5, "high": 4},
+        {"low": 1},
+        {"low": False, "high": 7},
+    ],
+)
+def test_invalid_keyboard_range(plan, region):
+    plan["channels"][0]["key_region"] = region
+    with pytest.raises(ValidationError):
+        SamplerPlan.model_validate(plan)
+
+
+@pytest.mark.parametrize("children", [[], [-1], [3], [2], [1, 0, 1], ["1"], [True]])
+def test_layer_requires_valid_distinct_samplers(plan, children):
+    plan["channels"].append({"kind": "layer", "name": "Split", "children": children})
+    with pytest.raises(ValidationError):
+        SamplerPlan.model_validate(plan)
+
+
+def test_no_nested_layers_or_sampler_fields_on_layer(plan):
+    plan["channels"].extend(
+        [
+            {"kind": "layer", "name": "Split", "children": [0, 1]},
+            {"kind": "layer", "name": "Invalid", "children": [2]},
+        ]
+    )
+    with pytest.raises(ValidationError, match="distinct Sampler"):
+        SamplerPlan.model_validate(plan)
+    plan["channels"].pop()
+    plan["channels"][-1]["path"] = plan["channels"][0]["path"]
+    with pytest.raises(ValidationError):
+        SamplerPlan.model_validate(plan)
+
+
+def test_layer_readback_verifies_child_owner_and_region(plan):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _frame, _verify_channels
+
+    plan["channels"][1]["key_region"] = {"low": 65, "high": 65}
+    plan["channels"].append({"kind": "layer", "name": "Split", "children": [1, 0]})
+    plan["automation"] = []
+    score = SamplerPlan.model_validate(plan)
+
+    def event(n, value):
+        return n, _frame(n, value)[1:]
+
+    def params(low, high):
+        return 215, bytes(68) + struct.pack("<II", low, high)
+
+    events = [
+        event(64, 0),
+        event(21, 0),
+        event(104, 1),
+        params(0, 256),
+        (196, b"x\x00"),
+        event(135, 63),
+        event(64, 1),
+        event(21, 0),
+        event(104, 2),
+        params(65, 65),
+        (196, b"y\x00"),
+        event(135, 60),
+        event(64, 2),
+        event(21, 3),
+        event(104, 0),
+        event(94, 1),
+        event(94, 0),
+        params(0, 256),
+    ]
+    _verify_channels(score, events, ["x", "y"])
+    for index, bad in (
+        (9, params(65, 66)),
+        (9, (215, bytes(75))),
+        (13, event(21, 0)),
+        (15, event(94, 0)),
+        (16, event(94, 1)),
+        (16, event(104, 0)),
+    ):
+        with pytest.raises(RuntimeError, match="readback"):
+            _verify_channels(score, [*events[:index], bad, *events[index + 1 :]], ["x", "y"])
+
+
+@pytest.mark.skipif(not os.environ.get("FL_STUDIO_INSTALL_DIR"), reason="needs factory templates")
+def test_layer_before_and_after_sampler_roundtrip(tmp_path, plan):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _read, _uint
+
+    plan["channels"][0]["key_region"] = {"low": 0, "high": 64}
+    plan["channels"][1]["key_region"] = {"low": 65, "high": 127}
+    plan["channels"].insert(0, {"kind": "layer", "name": "Piano", "children": [2, 1]})
+    plan["channels"].append({"kind": "layer", "name": "Other", "children": [1]})
+    plan["patterns"][0]["notes"][-1]["channel"] = 0
+    plan["patterns"][0]["notes"].append({"channel": 3, "time": 512, "length": 64, "key": 50})
+    spec = tmp_path / "layers.json"
+    spec.write_text(json.dumps(plan), encoding="utf-8")
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    dest = tmp_path / "split.zip"
+    info = create_project(spec, digest, dest, os.environ["FL_STUDIO_INSTALL_DIR"])
+    assert info["success"]
+    assert (info["layers"], info["wav_files"], info["notes"]) == (2, 1, 4)
+    with ZipFile(dest) as package:
+        assert package.namelist() == ["split.flp", "弦 01.wav"]
+        events = _read(package.read("split.flp"))
+    assert [_uint(raw) for tag, raw in events if tag == 21][:4] == [3, 0, 0, 3]
+    assert [_uint(raw) for tag, raw in events if tag == 94] == [2, 1, 1]
+    assert [struct.unpack_from("<II", v, 68) for n, v in events if n == 215][:4] == [
+        (0, 256),
+        (0, 64),
+        (65, 127),
+        (0, 256),
+    ]

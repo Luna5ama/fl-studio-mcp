@@ -624,7 +624,7 @@ Delete several inserts from the highest index down.
 | `fl_save_current_project` | Save the already-named open project in-process (`FPT_Save`), without focusing FL; verifies the name and clean flag |
 | `fl_save_project` | Save As to an explicit absolute `.flp` path; overwrite is opt-in |
 | `fl_get_sampler_project_schema` | Inspect the offline JSON score format and validation constraints |
-| `fl_create_sampler_project` | Create and verify a new FLP or project ZIP from a hashed score and local WAVs |
+| `fl_create_sampler_project` | Create a verified FLP or project ZIP with native Samplers, Layer key splits and automation |
 | `fl_render_project_background` | Render a trusted saved FLP on a private Windows desktop when FL is closed |
 | `fl_export_wav` | Render full song, current time selection, or active pattern and verify actual WAV output |
 | `fl_inspect_render_state` | Inspect an exact expected FL PID/project's render options without input |
