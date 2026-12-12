@@ -1,10 +1,11 @@
 """FL Studio MCP Server - Control FL Studio via Model Context Protocol.
 
-This MCP server provides tools to control FL Studio through two mechanisms:
+This server supports live control, offline project creation and private export.
+Live control uses two mechanisms.
 1. MIDI + JSON - Real-time control of mixer, transport, channels, and plugins
 2. Piano Roll Scripts - Persistent note placement via JSON + keystroke triggering
 
-Requirements:
+Live control requirements:
 - FL Studio 20.7+ running
 - FLStudioMCP controller script installed (run: ./scripts/setup_mac.sh)
 - On Mac: IAC Driver enabled in Audio MIDI Setup
@@ -35,6 +36,7 @@ from fl_studio_mcp.tools.plugin_loading import register_plugin_loading_tools
 from fl_studio_mcp.tools.plugin_management import register_plugin_management_tools
 from fl_studio_mcp.tools.project_files import register_project_file_tools
 from fl_studio_mcp.tools.routing import register_routing_tools
+from fl_studio_mcp.tools.sampler_project import register_sampler_project_tools
 from fl_studio_mcp.tools.snapshot import register_snapshot_tools
 from fl_studio_mcp.utils.connection import get_connection, reset_connection
 
@@ -44,8 +46,12 @@ mcp = FastMCP(
     instructions="""
 FL Studio MCP Server - Control FL Studio from AI assistants.
 
-This server provides tools to control FL Studio through its Python scripting API.
-FL Studio must be running with the FLStudioMCP MIDI controller enabled.
+Live operations require a running FL Studio with the FLStudioMCP MIDI controller.
+For a new project from local WAVs, get fl_get_sampler_project_schema and then
+call fl_create_sampler_project offline. For a trusted FLP and no running host,
+fl_render_project_background runs a native WAV export on a separate Windows
+desktop. These three tools do not need a MIDI connection. Never fall back to
+foreground UI when the user asks to stay in the background.
 
 Available tool categories:
 - Transport: Play, stop, record, tempo, position control
@@ -179,6 +185,7 @@ register_plugin_management_tools(mcp)
 register_project_file_tools(mcp)
 register_piano_roll_tools(mcp)
 register_snapshot_tools(mcp)
+register_sampler_project_tools(mcp)
 register_link_tools(mcp)
 register_organization_tools(mcp)
 

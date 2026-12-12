@@ -30,6 +30,9 @@ def test_all_new_tool_categories_are_registered():
         "fl_import_sample",
         "fl_save_project",
         "fl_export_wav",
+        "fl_get_sampler_project_schema",
+        "fl_create_sampler_project",
+        "fl_render_project_background",
         "fl_check_environment",
         "fl_cancel_plugin_load",
     } <= names

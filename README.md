@@ -47,6 +47,13 @@ https://github.com/user-attachments/assets/c2b1a5e7-1640-41fa-82bc-18ca7cbae9e8
 
 ## Features
 
+### Offline composition and private rendering
+
+Create a new, editable Sampler arrangement from a JSON score and local WAVs, then
+render it on a separate Windows desktop without foreground clicks or a live MIDI
+connection. See [Sampler projects](docs/sampler-projects.md) for the score format,
+supported FL Studio 2026 templates, portable project ZIPs and render constraints.
+
 ### Transport Control
 
 - Play, pause, stop playback
@@ -616,6 +623,9 @@ Delete several inserts from the highest index down.
 | `fl_import_sample` | Create a Sampler or Audio Clip channel from an existing absolute audio path |
 | `fl_save_current_project` | Save the already-named open project in-process (`FPT_Save`), without focusing FL; verifies the name and clean flag |
 | `fl_save_project` | Save As to an explicit absolute `.flp` path; overwrite is opt-in |
+| `fl_get_sampler_project_schema` | Inspect the offline JSON score format and validation constraints |
+| `fl_create_sampler_project` | Create and verify a new FLP or project ZIP from a hashed score and local WAVs |
+| `fl_render_project_background` | Render a trusted saved FLP on a private Windows desktop when FL is closed |
 | `fl_export_wav` | Render full song, current time selection, or active pattern and verify actual WAV output |
 | `fl_inspect_render_state` | Inspect an exact expected FL PID/project's render options without input |
 | `fl_cancel_unstarted_render` | Close only a witnessed idle render form with an empty private staging directory |

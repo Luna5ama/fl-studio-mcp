@@ -1,0 +1,105 @@
+# Offline Sampler projects and private WAV export
+
+Use these tools to arrange playable Sampler instruments and native Piano Roll notes in a
+new FL Studio project. They work without a live MIDI connection. The project writer
+requires Python 3.11 or later, flpkit 0.8.1 and a local FL Studio 2026 installation with
+matching **Basic** and **SFX transitions** templates. It checks the SHA-256 of each
+supported factory template and any additional effect presets before using them.
+An unsupported revision stops the write. No factory files are included here.
+
+## Create a score
+
+Call `fl_get_sampler_project_schema()` for the complete JSON Schema. This example
+plays a four-beat note and slides it up seven semitones in the second half. Save the
+JSON as UTF-8. Replace the sample path with an absolute path to a local WAV.
+
+```json
+{
+  "title": "Night loop",
+  "bpm": 128,
+  "ppq": 384,
+  "sample_paths": "relative",
+  "channels": [
+    {"name": "Bass", "path": "D:\\Music\\Night\\Sounds\\Bass.wav", "root": 60,
+     "insert": 1, "release": 2400, "group": "Synth"}
+  ],
+  "mixer": [
+    {"name": "Master", "effects": ["limiter"]},
+    {"name": "Bass", "effects": ["lowpass"], "sends": [{"insert": 2, "level": 0.2}]},
+    {"name": "Room", "effects": ["room"]}
+  ],
+  "tracks": [{"name": "Bass"}, {"name": "Motion"}],
+  "patterns": [
+    {"name": "Glide", "notes": [
+      {"channel": 0, "key": 60, "time": 0, "length": 1536},
+      {"channel": 0, "key": 67, "time": 768, "length": 384, "slide": true}
+    ]}
+  ],
+  "clips": [{"track": 1, "pattern": 1, "start": 0, "length": 1536}],
+  "automation": [
+    {"name": "Open", "track": 2, "target": "filter_cutoff", "indices": [1],
+     "points": [{"time": 0, "value": 0.45}, {"time": 1536, "value": 0.9}]}
+  ],
+  "markers": [{"time": 0, "name": "Loop"}]
+}
+```
+
+- Times are integer ticks in 4/4. Each note is relative to its Pattern. Each automation
+  point is relative to its clip. Use `starts` to repeat a lane without overlap.
+- Channel and mixer indices start at zero. Mixer 0 is Master. Pattern numbers and
+  Playlist tracks start at one. Colors are six hexadecimal digits in RGB order.
+- Sampler `root` and note `key` are MIDI key numbers. Pan 64 is center. Fine pitch
+  defaults to 120, with 10 cents per step. Omit `release` for one-shot playback.
+  A supplied release is the raw FL volume-envelope value with full sustain.
+- Levels are normalized knobs. Mixer level 0.8 is unity. Each insert goes to Master
+  and can also send to distinct later inserts. The effect list accepts `clipper`,
+  `limiter`, `room`, `hall`, `cloud`, `echo`, `lowpass`, and `highpass`. Reverbs are wet
+  returns. Filter automation addresses the first filter on the specified insert.
+  Other targets are `channel_volume` and `mixer_volume`.
+- Each channel can include a `sha256` for its WAV. Use it for reproducible builds.
+
+## Create the project
+
+Call `fl_create_sampler_project(plan_path, expected_sha256, output_path, fl_install_dir)`.
+Give absolute paths, an existing destination directory and a fresh output name.
+The expected hash covers the JSON file's exact bytes, including any BOM. On PowerShell
+use `(Get-FileHash -Algorithm SHA256 -LiteralPath $plan).Hash`.
+
+- For `D:\Music\Night\Night.flp`, relative mode stores `Sounds\Bass.wav`. Keep the
+  whole directory together. Every WAV must be inside the project directory.
+  The default mode embeds absolute references to existing files.
+- For `D:\Music\Night.zip`, the writer places `Night.flp` and all distinct WAVs at
+  the archive root. This overrides the standalone path mode. Different files with
+  the same case-insensitive basename are rejected. Each member is read back and
+  compared to its input hash. Extract the archive before private rendering.
+- The result reports SHA-256, counts and the end position. Offline readback checks
+  the channel assignments, samples, notes, slide flags, automation point data and
+  Playlist timings. Check sound and plugin availability with a real render.
+
+## Render without taking focus
+
+On Windows, call
+`fl_render_project_background(project_path, expected_sha256, output_path, fl_install_dir, timeout_seconds=300)`.
+Supply a trusted local FLP, its SHA-256, an unused absolute WAV path and the directory
+containing FL64.exe. The timeout range is 1–7200 seconds. All paths must be absolute.
+
+The renderer checks for a running FL host and refuses to start a second one. It
+creates a temporary sibling FLP to preserve local sample references, then launches
+the native CLI export at idle priority on a new Win32 desktop. It never switches
+desktops or sends input. An export that needs a dialog can time out. The timeout
+handler targets only the newly created export process. The source directory must be
+writable. A private desktop isolates windows. Plugins retain their normal filesystem access.
+Only render projects and effects you trust.
+
+The CLI uses FL's export defaults. The tool validates complete WAV frames and reports
+the actual format, duration, digest, process ID and observed window counts. These
+counts are sampled for the FL process. They do not cover independent plugin processes.
+For interactive format selection or an open project, use `fl_export_wav` only when
+visible UI interaction is acceptable.
+
+## Local checks
+
+Set `FL_STUDIO_INSTALL_DIR` to the installation directory and run
+`python -m pytest tests/test_sampler_project.py tests/test_background_render.py`.
+The factory test writes new files in a temporary directory. Process and timeout tests
+use doubles, so the test suite does not need an interactive FL session.

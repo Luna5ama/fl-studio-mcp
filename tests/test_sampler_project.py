@@ -1,0 +1,192 @@
+"""Offline FL Studio project construction. No test launches FL Studio."""
+
+import hashlib
+import json
+import os
+import wave
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+from pydantic import ValidationError
+
+from fl_studio_mcp.tools.sampler_project import SamplerPlan, create_project
+
+
+def wav(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as fp:
+        fp.setparams((2, 2, 44100, 0, "NONE", "not compressed"))
+        fp.writeframes(b"\x40\x01\x20\x01" * 512)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def plan(tmp_path):
+    path = tmp_path / "Sounds" / "弦 01.wav"
+    return {
+        "title": "Sampler project",
+        "bpm": 127.625,
+        "sample_paths": "relative",
+        "channels": [
+            {
+                "name": "String",
+                "insert": 1,
+                "root": 63,
+                "release": 2000,
+                "path": str(path),
+                "sha256": wav(path),
+            },
+            {"name": "Double", "insert": 2, "path": str(path)},
+        ],
+        "tracks": [{"name": "Chords"}, {"name": "Sweep"}],
+        "patterns": [
+            {
+                "name": "A",
+                "notes": [
+                    {"time": 0, "length": 768, "key": 58, "channel": 0, "velocity": 90, "pan": 20},
+                    {
+                        "time": 384,
+                        "length": 96,
+                        "key": 61,
+                        "channel": 0,
+                        "slide": True,
+                        "fine": 108,
+                    },
+                    {"time": 0, "length": 256, "key": 65, "channel": 1},
+                ],
+            }
+        ],
+        "clips": [{"pattern": 1, "track": 1, "start": 0, "length": 768}],
+        "mixer": [
+            {"name": "Master", "effects": ["limiter"]},
+            {"name": "Strings", "effects": ["lowpass"], "sends": [{"insert": 2, "level": 0.25}]},
+            {"name": "Room", "effects": ["room"]},
+        ],
+        "automation": [
+            {
+                "name": "Cutoff",
+                "track": 2,
+                "indices": [1],
+                "target": "filter_cutoff",
+                "starts": [0, 384],
+                "points": [{"time": 0, "value": 0.3}, {"time": 384, "value": 0.99}],
+            }
+        ],
+        "markers": [{"time": 0, "name": "Verse"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("channels", 1, "name"), "STRING"),
+        (("channels", 1, "insert"), 3),
+        (("channels", 0, "release"), True),
+        (("channels", 0, "volume"), float("nan")),
+        (("mixer", 1, "sends", 0, "insert"), 1),
+        (("mixer", 1, "effects"), ["room"]),
+        (("automation", 0, "indices"), [1, 1]),
+        (("automation", 0, "points", 0, "time"), 1),
+        (("automation", 0, "points", 1, "time"), 0),
+        (("automation", 0, "starts"), [0, 383]),
+        (("automation", 0, "track"), 3),
+        (("pattern",), []),
+        (("patterns", 0, "notes", 0, "channel"), 2),
+        (("patterns", 0, "notes", 0, "time"), 0x3FFFFFF),
+        (("patterns", 0, "notes", 0, "slide"), "false"),
+        (("clips", 0, "pattern"), 0),
+        (("clips", 0, "track"), 3),
+        (("clips", 0, "start"), 0x3FFFFFF),
+    ],
+)
+def test_strict_references_and_ranges(plan, path, value):
+    SamplerPlan.model_validate(plan)
+    cursor = plan
+    for key in path[:-1]:
+        cursor = cursor[key]
+    cursor[path[-1]] = value
+    with pytest.raises(ValidationError):
+        SamplerPlan.model_validate(plan)
+
+
+def test_relative_and_bundled_sources(plan, tmp_path):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _sources
+
+    obj = SamplerPlan.model_validate(plan)
+    names, refs = _sources(obj, tmp_path / "example.flp")
+    assert names == [r"Sounds\弦 01.wav"] * 2
+    assert len(refs) == 1
+    names, refs = _sources(obj, tmp_path / "example.zip")
+    assert names == ["弦 01.wav"] * 2
+    assert len(refs) == 1
+    with pytest.raises(ValueError, match="outside"):
+        _sources(obj, tmp_path / "elsewhere" / "another.flp")
+    extra = tmp_path / "Other" / "弦 01.WAV"
+    wav(extra)
+    obj.channels[1].path = str(extra)
+    with pytest.raises(ValueError, match="Duplicate"):
+        _sources(obj, tmp_path / "dup.zip")
+    obj.channels[0].sha256 = "0" * 64
+    with pytest.raises(ValueError, match="SHA256"):
+        _sources(obj, tmp_path / "stale.flp")
+    obj.channels[0].path = "relative.wav"
+    with pytest.raises(ValueError, match="absolute"):
+        _sources(obj, tmp_path / "path.flp")
+
+
+def test_project_preflight(tmp_path, plan):
+    pytest.importorskip("flpkit")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(plan))
+    dest = tmp_path / "output.flp"
+    with pytest.raises(ValueError, match="Plan SHA256"):
+        create_project(spec, "0" * 64, dest, tmp_path)
+    assert not dest.exists()
+    dest.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        create_project(spec, "0" * 64, dest, tmp_path)
+    assert dest.read_bytes() == b"original"
+
+
+def test_bundle_catches_a_sample_changed_between_reads(tmp_path):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _bundle
+
+    flp = tmp_path / "staged.flp"
+    flp.write_bytes(b"example")
+    path = tmp_path / "x.wav"
+    digest = wav(path)
+    path.write_bytes(path.read_bytes() + b"changed")
+    with pytest.raises(RuntimeError, match="changed"):
+        _bundle(tmp_path / "stage.zip", flp, [("x.wav", path, digest)])
+
+
+@pytest.mark.skipif(not os.environ.get("FL_STUDIO_INSTALL_DIR"), reason="needs factory templates")
+def test_real_factory_round_trip(tmp_path, plan):
+    pytest.importorskip("flpkit")
+    from fl_studio_mcp.utils.sampler_flp import _read
+
+    spec = tmp_path / "plan.json"
+    spec.write_text(json.dumps(plan), encoding="utf-8-sig")
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    for ext in (".flp", ".zip"):
+        dest = tmp_path / ("arrangement" + ext)
+        info = create_project(spec, digest, dest, os.environ["FL_STUDIO_INSTALL_DIR"])
+        assert info["success"] and info["wav_files"] == 1
+        assert info["sha256"] == hashlib.sha256(dest.read_bytes()).hexdigest()
+        assert (info["notes"], info["playlist_clips"], info["end_ticks"]) == (3, 3, 768)
+        if ext == ".zip":
+            with ZipFile(dest) as package:
+                assert package.namelist() == ["arrangement.flp", "弦 01.wav"]
+                assert package.read("弦 01.wav") == Path(plan["channels"][0]["path"]).read_bytes()
+                payload = package.read("arrangement.flp")
+            name = "弦 01.wav"
+        else:
+            payload = dest.read_bytes()
+            name = r"Sounds\弦 01.wav"
+        assert hashlib.sha256(payload).hexdigest() == info["flp_sha256"]
+        paths = [v.decode("utf-16-le").rstrip("\0") for n, v in _read(payload) if n == 196]
+        assert paths == [name, name]
+    assert not list(tmp_path.glob(".flp-check-*"))

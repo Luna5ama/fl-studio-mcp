@@ -7,6 +7,12 @@ description: 通过 fl-studio-mcp 服务器操作正在运行的 FL Studio：读
 
 服务器源码与客户端：`I:\code\fl-studio-mcp`（下称 REPO）。完整工具签名见 [references/tools.md](references/tools.md)；行为细节以 REPO 的 `README.md` 和 `docs/structured-api-matrix.md` 为准。
 
+## 新建采样器工程与独立桌面渲染
+
+新建工程可以先取 `fl_get_sampler_project_schema`，再由 `fl_create_sampler_project` 根据 SHA-256、JSON 乐谱和本机 WAV 写出 FLP 或 ZIP。可迁移的 FLP 选 `sample_paths="relative"` 并将素材放在工程目录内。见仓库 `docs/sampler-projects.md`。
+
+要求不弹窗时，对可信的已保存 FLP 使用 `fl_render_project_background`。它在 Windows 独立桌面导出，不需要 MIDI 连接。若已有 FL 运行，会直接返回错误。保留现有实例，禁止自动改用前台操作。这三个工具可以跳过实时连接及前台检查。
+
 ## 1. 接入方式
 
 1. 当前会话若已暴露 `fl_*` 工具（如 `mcp__fl-studio__fl_connect`），直接调用。

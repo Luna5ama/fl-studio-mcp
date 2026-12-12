@@ -109,6 +109,9 @@ Generated from the server's live `tools/list` (119 tools). Signature: `name(requ
 - `fl_import_sample(path, channel_type?, channel_name?, mixer_track?, timeout?)` — Import an existing audio file into a NEW Sampler or Audio Clip channel.
 - `fl_save_current_project(expected_project, timeout?)` — Save the named project already open in Windows FL Studio.
 - `fl_save_project(path, overwrite?, timeout?)` — Save As to an explicit absolute .flp filename and verify the written FLP.
+- `fl_get_sampler_project_schema()` — Get the complete offline score schema.
+- `fl_create_sampler_project(plan_path, expected_sha256, output_path, fl_install_dir)` — Create an editable FLP or flat project ZIP from local WAVs and a JSON score.
+- `fl_render_project_background(project_path, expected_sha256, output_path, fl_install_dir, timeout_seconds?)` — Export a trusted FLP on a private Windows desktop with FL initially closed.
 - `fl_export_wav(path, render_scope?, overwrite?, timeout?, wav_format?)` — Render WAV, validate complete audio frames, and publish to an explicit path.
 - `fl_inspect_piano_bridge_state()` — Read only this bridge's queue identity and FL's Piano Roll script menus.
 - `fl_get_target_notes(pattern_index, channel_index, expected_pattern, expected_channel)` — Fresh full score with MIDI/caption target identity and callback score guard.
