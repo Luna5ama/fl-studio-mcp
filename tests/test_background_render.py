@@ -29,7 +29,8 @@ def job(tmp_path, monkeypatch):
 
 
 def test_new_output_uses_sibling_and_validates_wav(job):
-    def render(app, project, timeout):
+    def render(app, project, timeout, *, allow_existing_host):
+        assert allow_existing_host is False
         assert timeout == 18
         assert app.name == "FL64.exe"
         assert project != job.source and project.parent == job.source.parent
@@ -68,7 +69,8 @@ def test_hash_and_fresh_output(job):
 
 @pytest.mark.parametrize("error", ["host", "missing", "broken", "timeout", "race"])
 def test_bad_render_never_publishes_partial_audio(job, error):
-    def render(app, project, timeout):
+    def render(app, project, timeout, *, allow_existing_host):
+        assert allow_existing_host is False
         if error == "host":
             raise RuntimeError("already running")
         audio = project.with_suffix(".wav")
@@ -161,3 +163,70 @@ def test_monitor_stops_only_its_live_child(reason):
     with pytest.raises(TimeoutError if reason == "timeout" else RuntimeError):
         bg._monitor(api, SimpleNamespace(process=111, pid=222), 8, 0 if reason == "timeout" else 2)
     assert api.stopped == ([] if reason == "exit" else [(111, 1)])
+
+
+@pytest.mark.parametrize("opt", [None, 0, 1, "false", "true"])
+def test_coexistence_requires_a_boolean(job, opt):
+    with pytest.raises(ValueError, match="allow_existing_host"):
+        bg.render_project(*job.args, allow_existing_host=opt)
+    assert not job.dest.exists()
+
+
+def test_opt_in_forwarded_to_new_export(job):
+    def render(app, project, timeout, *, allow_existing_host):
+        assert allow_existing_host is True
+        assert project != job.source
+        with wave.open(str(project.with_suffix(".wav")), "wb") as audio:
+            audio.setparams((2, 2, 44100, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\\x00" * 1024)
+        return {"pid": 123, "existing_hosts": 1}
+
+    job.api.render = render
+    result = bg.render_project(*job.args, allow_existing_host=True)
+    assert result["existing_hosts"] == 1 and result["pid"] == 123
+
+
+@pytest.mark.parametrize(
+    "hosts, allow, busy, failure",
+    [
+        (0, False, False, None),
+        (1, False, False, "already running"),
+        (1, True, False, None),
+        (1, True, True, "private FL Studio render is active"),
+    ],
+)
+def test_existing_session_and_concurrent_private_export(monkeypatch, hosts, allow, busy, failure):
+    api = ProcessAPI()
+    closed = []
+    started = []
+    api.mutex = lambda *_: 17
+    api.host_count = lambda: hosts
+    api.create = lambda *_: 8
+    api.destroy = closed.append
+    api.close = closed.append
+
+    def launch(name, app, project):
+        assert name.startswith("FLStudioMCP_")
+        started.append((app, project))
+        return SimpleNamespace(process=111, pid=222)
+
+    api.launch = launch
+    monkeypatch.setattr(ctypes, "set_last_error", lambda *_: None, raising=False)
+    monkeypatch.setattr(
+        ctypes, "get_last_error", lambda: bg._ERROR_ALREADY_EXISTS if busy else 0, raising=False
+    )
+
+    def attempt():
+        return bg._Windows.render(api, "FL64.exe", "shadow.flp", 10, allow_existing_host=allow)
+
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            attempt()
+        assert started == [] and closed == [17]
+    else:
+        result = attempt()
+        assert result["existing_hosts"] == hosts
+        assert result["max_caller_windows"] == 0
+        assert started == [("FL64.exe", "shadow.flp")]
+        assert closed == [111, 8, 17]
+    assert not api.stopped

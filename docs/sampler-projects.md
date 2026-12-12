@@ -138,12 +138,19 @@ use `(Get-FileHash -Algorithm SHA256 -LiteralPath $plan).Hash`.
 ## Render without taking focus
 
 On Windows, call
-`fl_render_project_background(project_path, expected_sha256, output_path, fl_install_dir, timeout_seconds=300)`.
+`fl_render_project_background(project_path, expected_sha256, output_path, fl_install_dir, timeout_seconds=300, allow_existing_host=False)`.
 Supply a trusted local FLP, its SHA-256, an unused absolute WAV path and the directory
 containing FL64.exe. The timeout range is 1–7200 seconds. All paths must be absolute.
 
-The renderer checks for a running FL host and refuses to start a second one. It
-creates a temporary sibling FLP to preserve local sample references, then launches
+By default the renderer refuses to start if FL Studio is running. Set the boolean
+`allow_existing_host` to true to leave a session open and start an independent
+export process. The result reports the number of FL hosts seen before launch in
+`existing_hosts`. The limit of one private render per Windows session still
+applies. The tool never uses a running host to load or export the project.
+[Concurrent FL instances](https://support.image-line.com/action/knowledgebase?ans=18)
+can share driver and graphics resources. Driver availability can affect exports.
+
+The renderer creates a temporary sibling FLP to preserve local sample references, then launches
 the native CLI export at idle priority on a new Win32 desktop. It never switches
 desktops or sends input. An export that needs a dialog can time out. The timeout
 handler targets only the newly created export process. The source directory must be

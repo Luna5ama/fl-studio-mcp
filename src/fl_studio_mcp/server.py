@@ -48,9 +48,10 @@ FL Studio MCP Server - Control FL Studio from AI assistants.
 
 Live operations require a running FL Studio with the FLStudioMCP MIDI controller.
 For a new project from local WAVs, get fl_get_sampler_project_schema and then
-call fl_create_sampler_project offline. For a trusted FLP and no running host,
-fl_render_project_background runs a native WAV export on a separate Windows
-desktop. These three tools do not need a MIDI connection. Never fall back to
+call fl_create_sampler_project offline. For a trusted FLP, use
+fl_render_project_background for a native WAV export on a separate Windows
+desktop. It checks for running hosts unless allow_existing_host is enabled.
+These three tools do not need a MIDI connection. Never fall back to
 foreground UI when the user asks to stay in the background.
 
 Available tool categories:

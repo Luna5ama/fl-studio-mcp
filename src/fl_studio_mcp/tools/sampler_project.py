@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 Index = Annotated[int, Field(ge=0, le=998)]
 Tick = Annotated[int, Field(ge=0, le=0x3FFFFFF)]
@@ -293,12 +293,14 @@ def register_sampler_project_tools(mcp):
         output_path: str,
         fl_install_dir: str,
         timeout_seconds: float = 300,
+        allow_existing_host: StrictBool = False,
     ) -> dict:
         """Render a trusted, saved FLP to a new WAV on a private Windows desktop.
 
-        Provide absolute paths and the FLP SHA256. Requires installed FL Studio and no
-        running FL instance. Uses the native CLI export settings and idle process
-        priority. The project directory must accept a temporary sibling copy. Never
+        Provide absolute paths and the FLP SHA256. By default FL must be closed.
+        Set allow_existing_host=true to export in a separate process alongside an
+        open session. Audio drivers and plugin resources may be shared. Uses native
+        export settings at idle priority. Requires a temporary sibling copy. Never
         switches desktops or sends keyboard/mouse input. Only the new export process
         can be stopped on timeout. Existing projects and outputs are left alone.
         """
@@ -306,7 +308,12 @@ def register_sampler_project_tools(mcp):
 
         try:
             return render_project(
-                project_path, expected_sha256, output_path, fl_install_dir, timeout_seconds
+                project_path,
+                expected_sha256,
+                output_path,
+                fl_install_dir,
+                timeout_seconds,
+                allow_existing_host=allow_existing_host,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             return {"success": False, "error": str(exc)}

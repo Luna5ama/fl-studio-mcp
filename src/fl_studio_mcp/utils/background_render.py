@@ -149,7 +149,8 @@ class _Windows:
             )
         )
 
-    def check_hosts(self):
+    def host_count(self) -> int:
+        count = 0
         handle = self.snapshot(_TH32CS_SNAPPROCESS, 0)
         if handle == _INVALID_HANDLE:
             raise ct.WinError(ct.get_last_error())
@@ -159,15 +160,14 @@ class _Windows:
             _require(self.first(handle, ct.byref(entry)))
             while True:
                 if entry.exe.casefold() in _HOSTS:
-                    raise RuntimeError(
-                        "An FL Studio instance is already running. No host was changed or started."
-                    )
+                    count += 1
                 if not self.next(handle, ct.byref(entry)):
                     if ct.get_last_error() != _ERROR_NO_MORE_FILES:
                         raise ct.WinError(ct.get_last_error())
                     break
         finally:
             self.close(handle)
+        return count
 
     def count(self, desktop, pid):
         result = 0
@@ -212,7 +212,7 @@ class _Windows:
         self.close(child.thread)
         return child
 
-    def render(self, app, project, timeout):
+    def render(self, app, project, timeout, *, allow_existing_host: bool):
         with ExitStack() as stack:
             # Coordinate separate MCP clients as well as calls on this server.
             ct.set_last_error(0)
@@ -221,13 +221,18 @@ class _Windows:
             stack.callback(self.close, guard)
             if busy:
                 raise RuntimeError("Another private FL Studio render is active")
-            self.check_hosts()
+            existing_hosts = self.host_count()
+            if existing_hosts and not allow_existing_host:
+                raise RuntimeError(
+                    "An FL Studio instance is already running. No host was changed or started."
+                )
             name = "FLStudioMCP_" + uuid.uuid4().hex
             desktop = _require(self.create(name, None, None, 0, _GENERIC_ALL, None))
             stack.callback(self.destroy, desktop)
             proc = self.launch(name, app, project)
             stack.callback(self.close, proc.process)
-            return _monitor(self, proc, desktop, timeout)
+            info = _monitor(self, proc, desktop, timeout)
+            return {**info, "existing_hosts": existing_hosts}
 
 
 def _monitor(api, proc, desktop, timeout):
@@ -294,7 +299,11 @@ def render_project(
     output_path: str,
     fl_install_dir: str,
     timeout_seconds: float = 300,
+    *,
+    allow_existing_host: bool = False,
 ):
+    if type(allow_existing_host) is not bool:
+        raise ValueError("allow_existing_host must be a boolean")
     if not math.isfinite(timeout_seconds) or not 1 <= timeout_seconds <= 7200:
         raise ValueError("timeout_seconds must be between 1 and 7200")
     src, out, install = map(Path, (project_path, output_path, fl_install_dir))
@@ -319,7 +328,9 @@ def render_project(
     windows = _Windows()
     with _shadow(src, payload) as (project, audio):
         inspect_flp(project)
-        info = windows.render(app, project, timeout_seconds)
+        info = windows.render(
+            app, project, timeout_seconds, allow_existing_host=allow_existing_host
+        )
         if not audio.is_file() or audio.is_symlink():
             raise RuntimeError("FL Studio did not produce a WAV file")
         with TemporaryDirectory(prefix=".fl-export-", dir=out.parent) as directory:
