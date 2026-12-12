@@ -425,3 +425,60 @@ def test_playlist_row_layout_and_readback(plan):
             _verify_playlist_rows(score, bad)
     with pytest.raises(ValueError, match="Playlist"):
         _playlist_row(bytes(69), score.tracks[0])
+
+
+def large_plan(plan, count):
+    # Two sampler voices at opposite ends of the rack, plus a late Layer
+    # and an automation channel. Many voices can share a source WAV.
+    base = plan["channels"][0]
+    plan["channels"] = [dict(base, name=f"Voice {i}") for i in range(count - 2)]
+    plan["channels"].append({"kind": "layer", "name": "Relay", "children": [count - 3]})
+    plan["patterns"][0]["notes"][0]["channel"] = count - 3
+    plan["patterns"][0]["notes"][1]["channel"] = count - 3
+    plan["patterns"][0]["notes"][-1]["channel"] = count - 2
+    plan["automation"][0].update(target="channel_volume", indices=[count - 3])
+    return plan
+
+
+def test_large_rack_and_pattern_limits_are_independent(plan):
+    doc = large_plan(plan, 4096)
+    spec = SamplerPlan.model_validate(doc)
+    assert spec.channels[-1].children == [4093]
+    assert spec.channels[0].kind == "sampler"
+    assert SamplerPlan.model_validate_json(spec.model_dump_json()) == spec
+    schema = SamplerPlan.model_json_schema()["properties"]
+    assert schema["channels"]["maxItems"] == 4096
+    assert schema["patterns"]["maxItems"] == 999
+    doc["channels"].append(dict(doc["channels"][0], name="Overflow"))
+    with pytest.raises(ValidationError, match="4096 combined"):
+        SamplerPlan.model_validate(doc)
+
+
+def test_sampler_errors_identify_fields_without_per_channel_noise(tmp_path, plan):
+    doc = large_plan(plan, 1030)
+    for c in doc["channels"][:-1]:
+        del c["insert"]
+    del doc["mixer"]
+    spec = tmp_path / "broken.json"
+    spec.write_text(json.dumps(doc), encoding="utf-8")
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    dest = tmp_path / "project.flp"
+    with pytest.raises(ValueError, match="Invalid sampler plan") as caught:
+        create_project(spec, digest, dest, tmp_path)
+    msg = str(caught.value)
+    assert "channels[0].insert" in msg and "1028 occurrences" in msg and "mixer" in msg
+    assert "children" not in msg and len(msg) < 400
+    assert not dest.exists()
+
+
+@pytest.mark.skipif(not os.environ.get("FL_STUDIO_INSTALL_DIR"), reason="needs factory templates")
+def test_high_channel_indices_roundtrip(tmp_path, plan):
+    pytest.importorskip("flpkit")
+    large_plan(plan, 1028)
+    spec = tmp_path / "large.json"
+    spec.write_text(json.dumps(plan), encoding="utf-8")
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    dest = tmp_path / "large.flp"
+    info = create_project(spec, digest, dest, os.environ["FL_STUDIO_INSTALL_DIR"])
+    assert (info["channels"], info["layers"], info["automation_lanes"]) == (1028, 1, 1)
+    assert info["notes"] == 3 and info["wav_files"] == 1

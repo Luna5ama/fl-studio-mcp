@@ -6,9 +6,19 @@ import hashlib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 
-Index = Annotated[int, Field(ge=0, le=998)]
+# Channel numbers are independent of the Pattern selector's 999 entries.
+MAX_CHANNELS = 4096
+Index = Annotated[int, Field(ge=0, le=MAX_CHANNELS - 1)]
 Tick = Annotated[int, Field(ge=0, le=0x3FFFFFF)]
 Length = Annotated[int, Field(gt=0, le=0x3FFFFFF)]
 Level = Annotated[float, Field(ge=0, le=1)]
@@ -91,7 +101,9 @@ class Layer(Label):
     kind: Literal["layer"]
     group: Name = "Layers"
     children: list[Index] = Field(
-        min_length=1, max_length=998, description="Distinct zero-based Sampler channel indices"
+        min_length=1,
+        max_length=MAX_CHANNELS - 1,
+        description="Distinct zero-based Sampler channel indices",
     )
 
 
@@ -112,6 +124,19 @@ class Channel(Label):
         description="Raw FL volume envelope release. Omit for a one-shot. Sustain is full.",
     )
     group: Name = "Unsorted"
+
+
+def _infer_sampler(value):
+    # Earlier plans omitted kind. Validate just the intended instrument type
+    # so errors on a Sampler do not also report missing Layer fields.
+    if isinstance(value, dict) and "kind" not in value:
+        return {**value, "kind": "sampler"}
+    return value
+
+
+Instrument = Annotated[
+    Channel | Layer, Field(discriminator="kind"), BeforeValidator(_infer_sampler)
+]
 
 
 class Note(_Model):
@@ -176,7 +201,7 @@ class SamplerPlan(_Model):
     )
     bpm: float = Field(ge=10, le=522, description="Quarter notes per minute in 4/4")
     ppq: Literal[96, 192, 384, 768, 960] = 384
-    channels: list[Channel | Layer] = Field(min_length=1, max_length=999)
+    channels: list[Instrument] = Field(min_length=1, max_length=MAX_CHANNELS)
     patterns: list[Pattern] = Field(min_length=1, max_length=999)
     clips: list[Clip] = Field(min_length=1)
     tracks: list[PlaylistTrack] = Field(min_length=1, max_length=500, description="One-based")
@@ -190,8 +215,10 @@ class SamplerPlan(_Model):
     def check_references(self):
         if self.tracks[0].group_with_above:
             raise ValueError("The first Playlist track has no track above it")
-        if len(self.channels) + len(self.automation) > 999:
-            raise ValueError("Too many instrument and automation channels")
+        if len(self.channels) + len(self.automation) > MAX_CHANNELS:
+            raise ValueError(
+                f"Too many instrument and automation channels (maximum {MAX_CHANNELS} combined)"
+            )
         names = [c.name.casefold() for c in [*self.channels, *self.automation]]
         if len(names) != len(set(names)):
             raise ValueError("Channel names must be unique")
@@ -239,6 +266,26 @@ class SamplerPlan(_Model):
         return self
 
 
+def _plan_error(exc: ValidationError) -> str:
+    """Summarize repeated field errors without echoing a large input plan."""
+    groups = {}
+    for error in exc.errors(include_url=False, include_input=False, include_context=False):
+        loc = error["loc"]
+        if len(loc) > 2 and loc[0] == "channels" and loc[2] in ("sampler", "layer"):
+            loc = (*loc[:2], *loc[3:])
+        key = (tuple(None if isinstance(k, int) else k for k in loc), error["msg"])
+        if key not in groups:
+            where = "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in loc)
+            groups[key] = [f"{where[1:] or 'plan'}: {error['msg']}"[:240], 0]
+        groups[key][1] += 1
+    lines = [f"Invalid sampler plan (error count {exc.error_count()})"]
+    for msg, count in list(groups.values())[:8]:
+        lines.append(f"{msg} ({count} occurrences)" if count > 1 else msg)
+    if len(groups) > 8:
+        lines.append(f"... plus {len(groups) - 8} other error groups")
+    return "\n".join(lines)
+
+
 def create_project(plan_path: str, expected_sha256: str, output_path: str, fl_install_dir: str):
     from fl_studio_mcp.utils.sampler_flp import write_sampler_flp
 
@@ -254,7 +301,10 @@ def create_project(plan_path: str, expected_sha256: str, output_path: str, fl_in
     data = plan.read_bytes()
     if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
         raise ValueError("Plan SHA256 mismatch")
-    spec = SamplerPlan.model_validate_json(data.decode("utf-8-sig"))
+    try:
+        spec = SamplerPlan.model_validate_json(data.decode("utf-8-sig"))
+    except ValidationError as exc:
+        raise ValueError(_plan_error(exc)) from None
     return write_sampler_flp(spec, install, out)
 
 

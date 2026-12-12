@@ -48,6 +48,12 @@ JSON as UTF-8. Replace the sample path with an absolute path to a local WAV.
   point is relative to its clip. Use `starts` to repeat a lane without overlap.
 - Channel and mixer indices start at zero. Mixer 0 is Master. Pattern numbers and
   Playlist tracks start at one. Colors are six hexadecimal digits in RGB order.
+- A rack can contain up to 4096 channels in total. Count each Sampler, Layer and
+  automation lane once. A project supports up to 999 distinct Patterns independently.
+  A native test with 4096 channels verified direct notes, a Layer relay and a
+  volume gate on the last four channels. Large racks can take longer to open.
+- Repeated schema errors are grouped by field. The writer reports the first
+  failing location and occurrence count for up to eight groups per request.
 - Sampler `root` and note `key` are MIDI key numbers. Pan 64 is center. Fine pitch
   defaults to 120, with 10 cents per step. Omit `release` for one-shot playback.
   A supplied release is the raw FL volume-envelope value with full sustain.
